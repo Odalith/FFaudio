@@ -2,7 +2,7 @@
 
 This is the reference for how ffaudio's threads work together: which threads exist, what each one owns, every lock,
 condition, semaphore and lock-free channel, the order locks may be taken in, and the hand-offs that have to happen in
-a particular order. It describes the code as it is (4.0), and it is kept up to date with it.
+a particular order. It describes the code as it is (4.1), and it is kept up to date with it.
 
 **Keep it true.** A change that adds a thread, a lock, a cross-thread field or a new hand-off updates this file in
 the same commit. When code and this file disagree, one of them has a bug. The chaos build (see
