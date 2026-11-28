@@ -13,7 +13,10 @@
   `PlaylistFile`, `Spectrum`), with examples. They replace the separate FFAudioSharp project, which only knew
   ffaudio 2.x; [its README](bindings/csharp/README.md) has a table from the 1.x names. The bindings find the library
   through `FFAUDIO_LIBRARY`, `runtimes/<rid>/native/` or the system, and refuse one of another major version.
-  A NuGet package that bundles the native libraries is not set up yet.
+- The `Odalith.FFAudioSharp` NuGet package for this API (4.1.0 and newer), with the native libraries for Windows
+  x64, Linux x64 and macOS (Intel and Apple silicon) from the release archives. It is built, tested from a fresh
+  application on each platform, and pushed to nuget.org when a release is published (`.github/workflows/nuget.yml`,
+  trusted publishing).
 
 ### Development
 - macOS: `scripts/build-deps.sh` builds for it (SDL2 2.32 too, `MACOSX_DEPLOYMENT_TARGET` honoured) and

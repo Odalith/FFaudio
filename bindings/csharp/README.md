@@ -28,7 +28,26 @@ await foreach (var e in FFAudio.ReadEventsAsync(cancellationToken))
 }
 ```
 
-## Getting the library
+## Installing
+
+```sh
+dotnet add package Odalith.FFAudioSharp
+```
+
+The package (4.1.0 and newer) has the native libraries for Windows x64, Linux x64, macOS on Intel (10.15 or newer)
+and macOS on Apple silicon (11 or newer): ffaudio, an LGPL build of FFmpeg trimmed for playback, soxr, and SDL2 on
+Windows and macOS. Nothing else to install, except on Linux: SDL2 (2.24 or newer) comes from the system
+(`libsdl2-2.0-0` on Debian/Ubuntu, `sdl2` on Arch/Fedora), and the libraries need glibc 2.39 or newer (Ubuntu 24.04,
+Debian 13, Fedora 40). The Apple silicon libraries are built and tested on GitHub's macOS runners, not yet on a real
+Mac.
+
+The libraries are the ones in the [release archives](https://github.com/Odalith/FFaudio/releases) of the same
+version; their licenses are in the package's `licenses/<rid>/`, and the FFmpeg and soxr sources they were built from
+are attached to that release (LGPL 2.1 or later: you may replace them with builds of your own). The `Odalith.FFAudioSharp`
+1.0.x versions are the old, separate bindings for ffaudio 2.x and do not work with this API; see
+[Coming from FFAudioSharp 1.x](#coming-from-ffaudiosharp-1x).
+
+## Finding the library
 
 The bindings call `libffaudio`, which is not part of the .NET assembly. They look for it, in this order:
 
@@ -36,16 +55,9 @@ The bindings call `libffaudio`, which is not part of the .NET assembly. They loo
 2. `runtimes/<rid>/native/` next to your application (where a NuGet package puts it), then the application's folder.
 3. The system's library search path (an installed ffaudio).
 
-A library of another major version is skipped, with a message that says why. The
-[release archives](https://github.com/Odalith/FFaudio/releases) contain `libffaudio` with every library it needs (FFmpeg,
-soxr; SDL2 as well on Windows). On Linux, SDL2 (2.24 or newer) comes from the system, e.g. `libsdl2-2.0-0`.
-
-> **NuGet:** a package that bundles the libraries is planned with the macOS builds. The `Odalith.FFAudioSharp` 1.0.x
-> packages on nuget.org are the old, separate bindings for ffaudio 2.x and do not work with this API; see
-> [Coming from FFAudioSharp 1.x](#coming-from-ffaudiosharp-1x).
-
-Until then, reference the project (`src/FFAudioSharp/FFAudioSharp.csproj`) or build it with `dotnet build -c Release`, and
-point `FFAUDIO_LIBRARY` at the library of a release archive.
+A library of another major version is skipped, with a message that says why. Without the package (a build of the
+project, `src/FFAudioSharp/FFAudioSharp.csproj`), point `FFAUDIO_LIBRARY` at the library of a release archive or of
+your own build.
 
 ## What is in it
 
@@ -94,6 +106,15 @@ fails the build. When a public struct changes, update `src/FFAudioSharp/Interop/
 names) and the Python binding's `_native.py`, then run `bindings/python/tests/make_layout.py`.
 
 Layers: `Interop/` is the C API one to one (internal); everything else is the .NET API built on it.
+
+## The package
+
+`.github/workflows/nuget.yml` builds it from the release archives: `scripts/stage-native.sh` takes the libraries
+out of them under the names they load each other by (Linux sonames, macOS `@rpath` install names, read with `otool`),
+`dotnet pack -p:FFAudioNative=<staged folder> -p:Version=<release>` packs them under `runtimes/<rid>/native/`, and
+`tests/PackageSmoke` (a console app that restores the package from a folder) checks probing, loudness, filters and
+playback on each of the four platforms. Publishing a GitHub release pushes it to nuget.org (trusted publishing);
+pull requests and manual runs test a prerelease of it without pushing.
 
 ## Examples
 

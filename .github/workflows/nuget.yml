@@ -1,0 +1,165 @@
+name: NuGet
+
+# Packs bindings/csharp as Odalith.FFAudioSharp with the native libraries of a release's archives (linux-x64,
+# win-x64, osx-x64, osx-arm64), tests the package from a fresh console app on each of those platforms, and pushes it
+# to nuget.org when a release is published: publishing the draft that release.yml makes is the go-ahead, as a version
+# on nuget.org can never be replaced. The push uses nuget.org's trusted publishing (no API key is stored): it needs a
+# policy for this repository and workflow on nuget.org, and the repository variable NUGET_USER (the nuget.org
+# account name).
+#
+# Pull requests that change the bindings, and manual runs, build and test the package from a release's archives
+# (the latest one unless a tag is given) as a prerelease version, without pushing.
+on:
+  release:
+    types: [ published ]
+  pull_request:
+    paths: [ 'bindings/csharp/**', '.github/workflows/nuget.yml' ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag whose archives go into the package (empty: the latest release)"
+        required: false
+        default: ''
+      publish:
+        description: "Push to nuget.org (the release must be published)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    name: Pack
+    # macOS: otool gives the macOS libraries their install names (scripts/stage-native.sh)
+    runs-on: macos-15
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Which release
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$EVENT" = release ]; then tag="$RELEASE_TAG"
+          elif [ -n "$INPUT_TAG" ]; then tag="$INPUT_TAG"
+          else tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName); fi
+          version="${tag#v}"
+          # Only what is pushed gets the release's own version; test builds are prereleases of it
+          if [ "$EVENT" != release ] && [ "$PUBLISH" != true ]; then version="$version-ci.$GITHUB_RUN_NUMBER"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "archives of $tag, package version $version"
+
+      - name: Download the release's archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ steps.v.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --dir archives \
+            --pattern 'ffaudio-*-linux-x86_64.tar.xz*' --pattern 'ffaudio-*-windows-x86_64.zip*' \
+            --pattern 'ffaudio-*-macos-*.tar.gz*'
+          ls -la archives
+
+      # A package that is pushed must have every platform; a test build takes what the release has
+      - name: Stage the native libraries
+        run: |
+          bindings/csharp/scripts/stage-native.sh archives native \
+            ${{ (github.event_name == 'release' || inputs.publish) && '--require-all' || '' }}
+
+      - name: Pack
+        run: |
+          dotnet pack bindings/csharp/src/FFAudioSharp -c Release -o nupkg \
+            "-p:Version=${{ steps.v.outputs.version }}" "-p:FFAudioNative=$PWD/native"
+          unzip -l nupkg/*.nupkg | grep -E 'runtimes/|lib/' | awk '{ print $1, $4 }'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nupkg
+          path: nupkg/*
+
+  smoke:
+    name: Package on ${{ matrix.rid }}
+    needs: pack
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            runner: ubuntu-24.04
+          - rid: win-x64
+            runner: windows-latest
+          - rid: osx-x64
+            runner: macos-15-intel
+          - rid: osx-arm64
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nupkg
+          path: nupkg
+
+      # As for the release archive, SDL2 is a system library on Linux
+      - name: SDL2
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-2.0-0
+
+      # A fresh application restores the package from a folder, with the native libraries from its runtimes/<rid>
+      - name: Smoke test
+        shell: bash
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          if ! unzip -l nupkg/*.nupkg | grep -q "runtimes/${{ matrix.rid }}/native/"; then
+            echo "::notice::The package has no ${{ matrix.rid }} libraries: the release has no archive for it"
+            exit 0
+          fi
+          dotnet run --project bindings/csharp/tests/PackageSmoke -c Release \
+            "-p:FFAudioSharpVersion=${{ needs.pack.outputs.version }}" "-p:FFAudioSharpFeed=$GITHUB_WORKSPACE/nupkg"
+
+  publish:
+    name: Push to nuget.org
+    needs: [ pack, smoke ]
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-24.04
+    environment: nuget
+    permissions:
+      contents: read
+      id-token: write   # trusted publishing: GitHub's OIDC token is exchanged for a short-lived nuget.org key
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nupkg
+          path: nupkg
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: nuget.org login (trusted publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      # The .snupkg (symbols) next to the .nupkg is pushed with it
+      - name: Push
+        run: |
+          dotnet nuget push "nupkg/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" \
+            --source https://api.nuget.org/v3/index.json --skip-duplicate

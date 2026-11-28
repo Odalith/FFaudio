@@ -550,7 +550,8 @@ au_shutdown();   // not from on_event; au_init() may be called again afterwards
 
 ## Bindings and a player
 `bindings/csharp` has .NET bindings for every public header (`net8.0` and newer; [its README](bindings/csharp/README.md)),
-the successor of the separate FFAudioSharp project:
+the successor of the separate FFAudioSharp project. `dotnet add package Odalith.FFAudioSharp` (4.1.0 and newer)
+brings the native libraries for Windows, Linux and macOS along:
 ```csharp
 FFAudio.Init("My Player");
 FFAudio.Play("/music/song.flac");
@@ -791,6 +792,6 @@ how the event-order bug above was found.
 - [x] Test macOS (Intel on real hardware; Apple silicon in CI only so far)
 - [ ] Test Android and iOS
 - [x] C# bindings for this API (`bindings/csharp`, replacing the separate FFAudioSharp project)
-- [ ] A NuGet package that bundles the native libraries
+- [x] A NuGet package that bundles the native libraries (`Odalith.FFAudioSharp`, from 4.1.0)
 
 Note: this project is not affiliated with FFmpeg, FFplay, or their authors.
