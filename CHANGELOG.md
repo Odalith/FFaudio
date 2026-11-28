@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.1.0 (unreleased)
+## 4.1.0 (2026-11-28)
 
 ### Added
 - macOS: release archives for Intel (`macos-x86_64`, macOS 10.15 or newer) and Apple silicon (`macos-arm64`, macOS 11
