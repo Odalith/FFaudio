@@ -223,7 +223,12 @@ the audio callback (consumer):
   the consumer must not read `ring_capacity()` (the storage may be replaced while nothing is pending).
 - Markers carry the serial: after a seek, the callback drops stale markers (`drop_stale()`) without waiting, also
   while paused.
-- The worker waits for room on `ring_cond` with a timeout; the callback never signals.
+- The worker waits for room on `ring_cond` with a timeout; the callback never signals. In normal playback the
+  timeout is the time the callback needs to play the ring down to half its fill limit (at most 250 ms, against 0.25 s
+  of audio still queued); with stale audio in the ring (after a seek or a format change) it is 10 ms, until the
+  callback has dropped it. So a timer that wakes late costs nothing in normal playback and can cost one callback of
+  silence right after a seek: on GitHub's macOS VMs 5 ms sleeps take 20-30 ms (readme, "Timing on GitHub's macOS
+  runners").
 
 ## Lifecycles
 

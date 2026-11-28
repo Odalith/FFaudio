@@ -740,6 +740,39 @@ without arguments it prints its options. `scripts/make_cue_album.sh <album-dir> 
 album's tracks: one FLAC image (tracks at another sample rate are resampled) and its `album.cue`; the album's files are
 only read.
 
+### Timing on GitHub's macOS runners
+GitHub's macOS runners are virtual machines whose timers wake threads far too late. CI's "Timer jitter" step
+(`tests/timer_jitter.c`, not a CTest) measures it before the tests; 400 sleeps of 5 ms each, late by:
+
+| Machine | typical | worst | more than 20 ms late | wake after a signal |
+|---|---|---|---|---|
+| Linux runner (4 CPUs) | 0.09 ms | 2.9 ms | 0 | under 1 ms |
+| Windows runner (4 CPUs) | 0.5 ms | 1.3 ms | 0 | under 1 ms |
+| A real Intel Mac (2012, macOS 10.15) | 2.5 ms | 12 ms | 0 | under 0.1 ms |
+| macOS VM, arm64 (`macos-15`, 3 CPUs) | 14.5 ms | 30 ms | 102 | under 4 ms |
+| macOS VM, Intel (`macos-15-intel`, 4 CPUs) | 27 ms | 95 ms | 240 | under 10 ms |
+
+Waking a thread with a signal is fine everywhere; only waits with a time limit are late. On those VMs that means:
+- SDL's dummy and disk drivers, which every playback test uses, pace each callback with a sleep, so the audio clock
+  runs slower than real time (even a real Mac's 2.5 ms of timer slack makes it a few percent slow, steadily).
+- ffaudio's decoder refills a track's ring on a timer, as the audio callback must not make system calls to signal
+  it. In normal playback that sleep is measured against 0.25 s of buffered audio, so even 95 ms late is harmless;
+  right after a seek or a format change it polls every 10 ms for the old audio to be dropped, and there a late
+  wake shows up as one callback of silence.
+- The control thread wakes late, so more messages and mixer events pile up at each wake: an ordering bug that
+  could not happen on a fast machine did there (`AU_EVENT_TRACK_STARTED` before `AU_EVENT_TRACK_OPENED`, now
+  fixed and pinned by `race_opened_before_started`).
+
+`test_output` (CTest #7) is the most exposed: it captures real-time output and compares it sample by sample. Its
+checks allow for silence at a seek point, for the reference of the resampled-ranges test having an underrun (it
+is captured again), and for the brief cancelling of two tones in a crossfade, but a crossfade or a join can still
+show a few milliseconds of silence on those VMs. `test_network`'s stall test waits for the stall itself instead of
+assuming a real-time clock.
+
+So a macOS-only failure in CI is not a bug until it is understood: compare that run's "Timer jitter" numbers, and
+run the test on a real Mac. Failures are not retried automatically on purpose: a test that fails now and then is
+how the event-order bug above was found.
+
 ## Roadmap
 - [x] ReplayGain / R128 read from tags automatically (track/album mode, preamp, clipping prevention)
 - [x] Metadata API and probing a file without playing it
