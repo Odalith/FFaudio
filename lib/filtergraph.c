@@ -20,6 +20,7 @@
 
 #include "filtergraph.h"
 #include "numbers.h"
+#include <string.h>
 
 // Parse `filtergraph` and link it between source_ctx and sink_ctx (a plain link when empty)
 static int link_filters(AVFilterGraph *graph, const char *filtergraph,
@@ -75,6 +76,10 @@ bool filtergraph_soxr_available(void) {
     // av_opt_set alone cannot prove that: the "soxr" constant is in the option table either
     // way, and the missing engine only surfaces when it is instantiated at swr_init().
     // Probe with real in/out parameters and require a successful init.
+    // libsoxr is only ever built in with --enable-libsoxr: without it in the configuration, the answer is no without
+    // the probe, whose failure FFmpeg logs as an error ("Requested resampling engine is unavailable") that would
+    // reach the application as a warning at every au_init().
+    if (!strstr(swresample_configuration(), "--enable-libsoxr")) return false;
     AVChannelLayout in_layout, out_layout;
     av_channel_layout_default(&in_layout, 2);
     av_channel_layout_default(&out_layout, 2);

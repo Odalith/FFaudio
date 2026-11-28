@@ -260,19 +260,23 @@ static void test_preroll(void) {
 }
 
 static void test_stall(void) {
-    // Data at 0.6x real time: playback has to wait again and again, and its position never runs ahead of the data
+    // Data at 0.6x real time: playback has to wait again, and its position never runs ahead of the data. Waits for
+    // the stall itself instead of looking after a fixed time: FFmpeg's probe of the stream takes seconds at this
+    // rate, so when the first stall comes depends on the machine (after 6 s a real Mac had just had it, GitHub's
+    // macOS VMs not yet).
     const AuNetworkSettings net = { .buffer_seconds = 0.5 };
     CHECK(au_set_network(&net) == AU_OK);
     char path[64];
     snprintf(path, sizeof(path), "/live/live.mp3?bps=%d", LIVE_BPS * 6 / 10);
+    const uint32_t t0 = SDL_GetTicks();
     au_play(url(path), NULL);
-    tc_sleep_ms(6000);
+    CHECK(TC_WAIT_FIELD(buffering_on, 2, 20000));     // the start, and a stall
+    const double waited = (SDL_GetTicks() - t0) / 1000.0;
     const double pos = tc_status().position;
     const TcEvents e = tc_snapshot();
-    printf("   after 6 s at 0.6x: position %.2f s (at most 3.6 s of audio arrived); buffering on %d, off %d\n", pos,
-           e.buffering_on, e.buffering_off);
-    CHECK(e.buffering_on >= 2);                       // the start, and at least one stall
-    CHECK(pos > 1.0 && pos < 3.8);
+    printf("   stalled after %.1f s at 0.6x: position %.2f s (at most %.2f s of audio arrived); buffering on %d, off %d\n",
+           waited, pos, 0.6 * waited, e.buffering_on, e.buffering_off);
+    CHECK(pos > 0.5 && pos < 0.6 * waited + 0.2);
     CHECK(e.eof == 0);
     au_stop();
     CHECK(TC_WAIT_FIELD(eof, 1, 3000));

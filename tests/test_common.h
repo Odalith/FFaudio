@@ -199,6 +199,7 @@ static void tc_event_cb(const AuEvent *e, void *ud) {
                 if (e->data.buffering.active) tc_ev.buffering_on++;
                 else tc_ev.buffering_off++;
                 tc_last_buffering = e->data.buffering.active;
+                SDL_CondBroadcast(tc_cond);   // for TC_WAIT_FIELD(buffering_on, ...)
             }
             SDL_UnlockMutex(tc_mutex);
             break;

@@ -848,8 +848,12 @@ static void check_exact_seek(const char *what, const AuPlayOptions *pc, const do
         k++;
         if (chaos_gaps()) while (i < c.frames && counter_at(&c, i) == 0) i++;
     }
-    if (chaos_gaps()) i = skip_silence(&c, i);
-    printf("   %s: played %ld..%ld, then %ld\n", what, first_k, k - 1, i < c.frames ? counter_at(&c, i) : 0);
+    // Silence at the seek itself is allowed: the ring is flushed and the decoder starts over, and on a busy machine
+    // (GitHub's macOS VMs) a callback can come before the first new frames. Which samples play is what is exact.
+    const size_t gap_start = i;
+    i = skip_silence(&c, i);
+    printf("   %s: played %ld..%ld, then %ld after %zu frames of silence\n", what, first_k, k - 1,
+           i < c.frames ? counter_at(&c, i) : 0, i - gap_start);
     CHECK(k > first_k);
     CHECK(counter_run(&c, &i, from_k, last_k, what));
     CHECK(skip_silence(&c, i) == c.frames);
@@ -1221,7 +1225,9 @@ static void test_crossfade_into_slow_open(void) {
     size_t silence;
     float jump;
     transition_seconds("crossfade into a late track", &silence, &jump);
-    CHECK(silence < 4);
+    // The bug left 2566 frames (53 ms) of silence. Below 1 ms is the two tracks' tones briefly cancelling in the
+    // crossfade, which depends on when exactly the new track started (6 frames on GitHub's arm64 macOS runner)
+    CHECK(silence < 48);
     CHECK(jump < 1.0f);
 #endif
 }
