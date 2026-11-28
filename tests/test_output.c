@@ -86,6 +86,18 @@ static void audible_range(const Capture *c, size_t *first, size_t *last) {
     *last = i;
 }
 
+// Whether first..last (from audible_range()) holds at least `seconds` of audio, for tests that index around in it.
+// A failed check otherwise: a test whose tracks did not play (a capture of silence) fails instead of reading outside
+// the capture (it crashed test_output when every track failed to open, on macOS with an FFmpeg without soxr).
+static bool audible_for(const Capture *c, const size_t first, const size_t last, const double seconds, const char *what) {
+    const size_t n = last > first ? last - first : 0;
+    if (n >= (size_t)(seconds * c->rate)) return true;
+    fprintf(stderr, "CHECK FAILED %s: %.3f s audible, the check needs %.3f s\n", what, c->rate ? (double)n / c->rate : 0.0,
+            seconds);
+    tc_failures++;
+    return false;
+}
+
 // Longest run of near-silent frames between first and last
 static size_t longest_silence(const Capture *c, size_t first, size_t last) {
     size_t run = 0, best = 0;
@@ -193,6 +205,7 @@ static void test_fade_out_on_stop(void) {
 
     size_t first, last;
     audible_range(&c, &first, &last);
+    if (!audible_for(&c, first, last, 0.4, "stop fade")) { free(c.samples); return; }
     // The end of the capture must taper: the last 0.3 s of audio gets quieter
     const size_t fade_frames = (size_t)(0.3 * c.rate);
     float early = 0, late = 0;
@@ -238,6 +251,7 @@ static void check_user_filter(const char *name) {
 
     size_t first, last;
     audible_range(&c, &first, &last);
+    if (!audible_for(&c, first, last, 1.4, name)) { free(c.samples); return; }   // 1 s, then 0.2 s of the next
     float p1 = 0, p2 = 0;
     const size_t mid = first + (size_t)c.rate; // join point
     for (size_t i = first + c.rate / 10; i < mid - c.rate / 10; i++) p1 = fmaxf(p1, frame_peak(&c, i));
