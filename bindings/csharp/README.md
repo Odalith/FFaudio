@@ -59,6 +59,19 @@ A library of another major version is skipped, with a message that says why. Wit
 project, `src/FFAudioSharp/FFAudioSharp.csproj`), point `FFAUDIO_LIBRARY` at the library of a release archive or of
 your own build.
 
+## Publishing
+
+Publish for the platform you ship to, and only its native libraries go along, next to your application:
+
+```sh
+dotnet publish -c Release -r win-x64      # or linux-x64, osx-x64, osx-arm64
+```
+
+Without `-r` (a portable application, run with `dotnet MyApp.dll` on any platform), the output has every platform's
+libraries under `runtimes/<rid>/native/`, about four times as much. The bindings find the libraries in either layout.
+Single-file publishing (`-p:PublishSingleFile=true`) has not been tried: there the native libraries stay files next
+to the executable unless the application asks for them to be embedded.
+
 ## What is in it
 
 | | |
