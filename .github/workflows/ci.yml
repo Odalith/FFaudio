@@ -136,6 +136,13 @@ jobs:
           ctest --test-dir build -N | grep -q csharp_bindings || { echo "::error::csharp_bindings is not registered (no .NET SDK found)"; exit 1; }
           ctest --test-dir build -N | grep -q python_bindings || { echo "::error::python_bindings is not registered"; exit 1; }
 
+      # How late sleeping threads wake on this runner (tests/timer_jitter.c): informational, to compare GitHub's
+      # macOS VMs, whose timing-sensitive tests flake, with the other runners and a real Mac
+      - name: Timer jitter
+        if: matrix.name == 'release'
+        continue-on-error: true
+        run: build/timer_jitter
+
       - name: Test
         env:
           FFAUDIO_CHAOS: ${{ matrix.chaos == 'ON' && '1:10:2000' || '' }}
@@ -197,6 +204,12 @@ jobs:
           ctest --test-dir build -N | grep -q csharp_bindings || { echo "::error::csharp_bindings is not registered (no .NET SDK found)"; exit 1; }
           ctest --test-dir build -N | grep -q python_bindings || { echo "::error::python_bindings is not registered"; exit 1; }
 
+      # How late sleeping threads wake on this runner (tests/timer_jitter.c): informational, to compare GitHub's
+      # macOS VMs, whose timing-sensitive tests flake, with the other runners and a real Mac
+      - name: Timer jitter
+        continue-on-error: true
+        run: build/timer_jitter
+
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
@@ -252,6 +265,13 @@ jobs:
       - name: The bindings' tests are there
         run: |
           ctest --test-dir build -N | grep -q csharp_bindings || { echo "::error::csharp_bindings is not registered (no .NET SDK found)"; exit 1; }
+
+      # How late sleeping threads wake on this runner (tests/timer_jitter.c): informational, to compare GitHub's
+      # macOS VMs, whose timing-sensitive tests flake, with the other runners and a real Mac
+      - name: Timer jitter
+        if: matrix.name == 'release'
+        continue-on-error: true
+        run: build/timer_jitter
 
       - name: Test
         env:

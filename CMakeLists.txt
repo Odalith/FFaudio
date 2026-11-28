@@ -236,6 +236,8 @@ if(FFAUDIO_BUILD_TESTS)
     add_test(NAME test_ring COMMAND test_ring)
     # Renders a fixed playlist for before/after comparisons of the output; not a CTest (see the file)
     ffaudio_test_exe(golden_render tests/golden_render.c)
+    # How late sleeping threads wake on this machine; CI prints it to compare runners (not a CTest)
+    ffaudio_test_exe(timer_jitter tests/timer_jitter.c)
 
     if(NOT FFAUDIO_FIXTURES_MODE STREQUAL "fetch" AND (NOT FFMPEG_EXECUTABLE OR NOT BASH_EXECUTABLE))
         if(FFAUDIO_REQUIRE_TESTS)
