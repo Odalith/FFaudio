@@ -941,13 +941,24 @@ static void test_lossy_ranges(void) {
 // is lost or doubled and there is no gap or click
 static void test_resampled_ranges(void) {
     static const double bounds[] = { 0, 1.0 / 3.0, 2.5, 0 };
-    start_capture_48k("rs_whole");
-    au_play(fx("long_6s.flac"), NULL);
-    wait_until_idle(1, 10000);
-    Capture w = stop_capture();
+    // The reference: the whole file, played through. It has to be gapless to compare with; on a machine that falls
+    // behind real time now and then (soxr on GitHub's Intel macOS VM: a 626-frame underrun) it is taken again.
+    // A gap in the joined ranges, which is what this test is about, still fails at once.
+    Capture w = { 0 };
+    size_t fw = 0, lw = 0;
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        free(w.samples);
+        start_capture_48k("rs_whole");
+        au_play(fx("long_6s.flac"), NULL);
+        wait_until_idle(1, 10000);
+        w = stop_capture();
+        audible_range(&w, &fw, &lw);
+        if (longest_silence(&w, fw, lw) < 2) break;
+        printf("   the whole file played with a gap of %zu frames (attempt %d)\n", longest_silence(&w, fw, lw), attempt);
+    }
+    CHECK(longest_silence(&w, fw, lw) < 2);
     Capture j = play_ranges("rs_join", "long_6s.flac", bounds, 3);
-    size_t fw, lw, fj, lj;
-    audible_range(&w, &fw, &lw);
+    size_t fj, lj;
     audible_range(&j, &fj, &lj);
     const float jump = largest_jump(&j, fj, lj), step = max_sine_step(&j, fj, lj);
     printf("   44.1 kHz ranges on 48 kHz: %zu frames (whole file %zu), longest silence %zu, largest step %.4f (max %.4f)\n",
