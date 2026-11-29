@@ -42,6 +42,7 @@ typedef struct Job {
     bool album;
     bool from_player;           // not dropped by au_gain_scan_cancel()
     bool measuring;             // taken by a worker
+    bool stored;                // its values are in the cache: only its callbacks are left (album_pending() skips it)
     struct Job *next;
 } Job;
 
@@ -262,7 +263,7 @@ static bool album_pending(const char *first, Job **queued_out, Job **prev_out) {
     *queued_out = NULL;
     for (int i = 0; i < MAX_WORKERS; i++) {
         const Job *j = workers[i].job;
-        if (j && j->album && j->n && !strcmp(j->paths[0], first)) return true;
+        if (j && j->album && !j->stored && j->n && !strcmp(j->paths[0], first)) return true;
     }
     Job *prev = NULL;
     for (Job *j = head; j; prev = j, j = j->next) {
@@ -341,6 +342,16 @@ static bool keep_going(double fraction, void *user) {
     return !interrupted(user);
 }
 
+// A job whose values are stored (or whose failure is noted) leaves the in-flight bookkeeping before its callbacks:
+// a request for its paths from on_cached, say after au_gain_cache_remove(), is a new request, not one for a path
+// being measured. Until 4.1.1 it was skipped as a duplicate, and the value never came back.
+static void job_stored(Job *job) {
+    SDL_LockMutex(lock);
+    index_remove(job);   // single-file jobs (removing it again when the job ends does nothing)
+    job->stored = true;  // album jobs
+    SDL_UnlockMutex(lock);
+}
+
 static void notify(const AuGainScanSettings *cfg, const char *path, const int result, const AuReplayGain *rg) {
     CHAOS("notify");
     if (result != AU_OK) gain_cache_note_failure(path); // a player waiting for this value stops waiting
@@ -348,7 +359,7 @@ static void notify(const AuGainScanSettings *cfg, const char *path, const int re
 }
 
 // `file` and `album` are the worker's own meters, reused for every file
-static void measure_job(const int index, const Job *job, const AuGainScanSettings *cfg, AuLoudnessMeter *file,
+static void measure_job(const int index, Job *job, const AuGainScanSettings *cfg, AuLoudnessMeter *file,
                         AuLoudnessMeter *album) {
     ProgressCtx ctx = { .index = index };
     const AuLoudnessOptions lcfg = { .skip_true_peak = cfg->skip_true_peak, .progress = keep_going,
@@ -369,10 +380,12 @@ static void measure_job(const int index, const Job *job, const AuGainScanSetting
                 au_loudness_result(file, &l);
                 const AuReplayGain rg = au_loudness_to_replaygain(&l, NULL);
                 const int set = au_gain_cache_set(path, &rg);   // AU_ERR_NOT_SAVED: in memory only
+                if (job->n == 1) job_stored(job);
                 notify(cfg, path, set, set == AU_OK || set == AU_ERR_NOT_SAVED ? &rg : NULL);
             }
             else {
                 note_result(path, ret);
+                if (job->n == 1) job_stored(job);
                 notify(cfg, path, ret, NULL);
                 if (ret == AU_ERR_CANCELLED) break;
             }
@@ -401,16 +414,26 @@ static void measure_job(const int index, const Job *job, const AuGainScanSetting
     }
     AuLoudness album_values;
     const bool have_album = au_loudness_result(album, &album_values) == AU_OK;
+    AuReplayGain *values = av_calloc(job->n, sizeof(AuReplayGain));
+    if (!values) {
+        for (int i = 0; i < job->n; i++) notify(cfg, job->paths[i], AU_ERR_NO_MEMORY, NULL);
+        goto end;
+    }
+    // Every track stored (results[i] becomes the store's result), then the callbacks, which may ask for it again
     for (int i = 0; i < job->n; i++) {
         if (results[i] != AU_OK) {
             note_result(job->paths[i], results[i]);
-            notify(cfg, job->paths[i], results[i], NULL);
             continue;
         }
-        const AuReplayGain rg = au_loudness_to_replaygain(&tracks[i], have_album ? &album_values : NULL);
-        const int set = au_gain_cache_set(job->paths[i], &rg);
-        notify(cfg, job->paths[i], set, set == AU_OK || set == AU_ERR_NOT_SAVED ? &rg : NULL);
+        values[i] = au_loudness_to_replaygain(&tracks[i], have_album ? &album_values : NULL);
+        results[i] = au_gain_cache_set(job->paths[i], &values[i]);
     }
+    job_stored(job);
+    for (int i = 0; i < job->n; i++) {
+        const bool kept = results[i] == AU_OK || results[i] == AU_ERR_NOT_SAVED;
+        notify(cfg, job->paths[i], results[i], kept ? &values[i] : NULL);
+    }
+    av_free(values);
 end:
     av_free(tracks);
     av_free(results);
