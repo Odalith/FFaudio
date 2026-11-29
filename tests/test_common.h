@@ -79,6 +79,9 @@ typedef struct TcEvents {
     int log_error;
     int32_t last_eof_handle;
     int32_t last_started_handle;
+    int started_unopened;              // AU_EVENT_TRACK_STARTED for a handle whose AU_EVENT_TRACK_OPENED had not come
+    int32_t opened_handles[64];        // the handles of AU_EVENT_TRACK_OPENED, the first 64
+    int n_opened_handles;
     int32_t last_prepare_handle;       // AU_EVENT_PREPARE_NEXT's handle (the track that nears its end)
     int32_t last_end_error;            // data.ended.error of the last AU_EVENT_TRACK_ENDED
     char last_end_message[256];        // ... and its message ("" for none)
@@ -183,6 +186,11 @@ static void tc_event_cb(const AuEvent *e, void *ud) {
             SDL_LockMutex(tc_mutex);
             tc_ev.started++;
             tc_ev.last_started_handle = e->handle;
+            {
+                bool seen = false;
+                for (int i = 0; i < tc_ev.n_opened_handles; i++) seen |= tc_ev.opened_handles[i] == e->handle;
+                if (!seen && tc_ev.n_opened_handles < 64) tc_ev.started_unopened++;
+            }
             SDL_CondBroadcast(tc_cond);
             SDL_UnlockMutex(tc_mutex);
             break;
@@ -199,6 +207,7 @@ static void tc_event_cb(const AuEvent *e, void *ud) {
                 if (e->data.buffering.active) tc_ev.buffering_on++;
                 else tc_ev.buffering_off++;
                 tc_last_buffering = e->data.buffering.active;
+                SDL_CondBroadcast(tc_cond);   // for TC_WAIT_FIELD(buffering_on, ...)
             }
             SDL_UnlockMutex(tc_mutex);
             break;
@@ -213,6 +222,7 @@ static void tc_event_cb(const AuEvent *e, void *ud) {
             SDL_LockMutex(tc_mutex);
             tc_ev.opened++;
             if (info) tc_ev.opened_with_info++;
+            if (tc_ev.n_opened_handles < 64) tc_ev.opened_handles[tc_ev.n_opened_handles++] = e->handle;
             tc_ev.opened_duration = e->data.opened.duration;
             SDL_CondBroadcast(tc_cond);
             SDL_UnlockMutex(tc_mutex);

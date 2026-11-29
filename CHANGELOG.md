@@ -1,5 +1,40 @@
 # Changelog
 
+## 4.1.0 (2026-11-28)
+
+### Added
+- macOS: release archives for Intel (`macos-x86_64`, macOS 10.15 or newer) and Apple silicon (`macos-arm64`, macOS 11
+  or newer) with FFmpeg, soxr and SDL2 bundled and found through `@rpath`, https through the system's TLS
+  (SecureTransport), and CI legs for both. Tested on a real Intel Mac (macOS 10.15, every test, and listening with
+  `manual_player`); the arm64 build is tested on GitHub's Apple silicon runners only, not yet on a real Mac. The
+  libraries are not notarized (see the readme for the quarantine flag).
+- .NET bindings (`bindings/csharp`, `net8.0` and newer, AOT and trimming safe): every public header as a friendly C# API
+  (`FFAudio`, `PlayOptions`, event records, `FilterBuilder`, `Loudness`, `GainCache`, `GainScan`, `CueSheet`,
+  `PlaylistFile`, `Spectrum`), with examples. They replace the separate FFAudioSharp project, which only knew
+  ffaudio 2.x; [its README](bindings/csharp/README.md) has a table from the 1.x names. The bindings find the library
+  through `FFAUDIO_LIBRARY`, `runtimes/<rid>/native/` or the system, and refuse one of another major version.
+- The `Odalith.FFAudioSharp` NuGet package for this API (4.1.0 and newer), with the native libraries for Windows
+  x64, Linux x64 and macOS (Intel and Apple silicon) from the release archives. It is built, tested from a fresh
+  application on each platform, and pushed to nuget.org when a release is published (`.github/workflows/nuget.yml`,
+  trusted publishing).
+
+### Fixed
+- Windows release archive: `SDL2.dll` was MSYS2's sdl2-compat, which loads `SDL3.dll` with a plain `LoadLibrary`
+  (found only next to the executable, in the system folders or on PATH) and, when that fails, shows a message box
+  that waits for a click. An application whose DLLs are not next to its executable hung at start: one using the
+  NuGet package (its DLLs are in `runtimes/win-x64/native`), or a C/C++ program loading ffaudio from a subfolder.
+  The archive now has SDL2 2.32.10 built by `scripts/build-deps.sh` (as on macOS) and no `SDL3.dll`; `package.sh`
+  refuses an sdl2-compat `SDL2.dll`.
+
+### Development
+- macOS: `scripts/build-deps.sh` builds for it (SDL2 2.32 too, `MACOSX_DEPLOYMENT_TARGET` honoured) and
+  `scripts/package.sh` packs it, checking with `otool` that every library is bundled or part of macOS. The test
+  suite runs there: the Linux-only `soak` tool is left out, the fixture script avoids GNU-only `dd` options, the
+  test HTTP server sets `SO_NOSIGPIPE`, and the tests' ReplayGain cache location is redirected through `HOME`.
+- `csharp_bindings` (CTest, and CI on Linux and Windows): the .NET tests compare every struct's layout with the C
+  compiler's (the program the Python layout test uses), check every function in `abi/ffaudio.symbols` is declared, and
+  play real files with SDL's dummy driver. CI fails when the test is not registered because no .NET SDK was found.
+
 ## 4.0.0 (2026-11-25)
 
 A major release that settles the API: [docs/migrating-3-to-4.md](docs/migrating-3-to-4.md) lists every change with

@@ -317,6 +317,7 @@ typedef struct TrackState {
     // ---- control thread only ----
     bool ended;                         // removed from the mixer and reported, waiting for destruction
     bool prepare_next_sent;
+    bool opened_reported;               // AU_EVENT_TRACK_OPENED sent (from MSG_TRACK_OPENED, or ahead of STARTED)
     bool duration_reported;
     double reported_duration;
 } TrackState;

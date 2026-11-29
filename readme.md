@@ -46,15 +46,21 @@ The goal: a full-featured, high-quality player engine that covers ~98% of music 
   files can be spread over every speaker of a surround output
 - Safe to drive from any thread, including from its own event callback: no function waits for the player's threads
   (except `au_shutdown()`, which stops them)
-- Linux tested; Windows builds with MSYS2 (see CI); macOS, Android and iOS untested
+- Linux and Windows (MSYS2) tested; macOS tested on Intel (a real Mac) and on Apple silicon in CI only; Android and
+  iOS untested
 - LGPL-2.1
 
 ## Downloads
-[Releases](https://github.com/Odalith/ffAudio/releases) have ready-built archives for Linux x86_64 and Windows
-x86_64 (MinGW/UCRT). Each contains ffaudio, an LGPL build of FFmpeg trimmed for audio playback (every audio decoder,
-demuxer and audio filter, and http/https for streams; no encoders or video), soxr and bs2b, with headers, pkg-config and CMake
-files (`find_package(ffaudio)`). The Windows archive also has SDL2; on Linux SDL2 comes from the system. The FFmpeg
-and soxr sources are attached to each release, and `scripts/build-deps.sh` rebuilds them.
+[Releases](https://github.com/Odalith/ffAudio/releases) have ready-built archives for Linux x86_64, Windows
+x86_64 (MinGW/UCRT) and macOS (x86_64 for macOS 10.15+, arm64 for macOS 11+). Each contains ffaudio, an LGPL build of
+FFmpeg trimmed for audio playback (every audio decoder, demuxer and audio filter, and http/https for streams; no
+encoders or video) and soxr (and bs2b on Linux and Windows), with headers, pkg-config and CMake files
+(`find_package(ffaudio)`). The Windows and macOS archives also have SDL2; on Linux SDL2 comes from the system. The
+FFmpeg and soxr sources are attached to each release, and `scripts/build-deps.sh` rebuilds them.
+
+macOS: the arm64 archive is built and tested on GitHub's Apple silicon runners, not yet on a real Mac. The libraries
+are not notarized, so after a download macOS may refuse to load them until the quarantine flag is removed:
+`xattr -dr com.apple.quarantine ffaudio-<version>-macos-<arch>`.
 
 ## Building
 Requires CMake ≥ 3.20, GCC or Clang (MinGW on Windows), SDL2 ≥ 2.24 and FFmpeg ≥ 6.0 (libavcodec, libavformat,
@@ -274,7 +280,7 @@ Local paths may only open local files and URLs only network protocols, so a play
 local files. A server that stops answering ends the track with an error after the timeout; stopping or skipping
 a track that is still connecting interrupts it. Network files are not measured for ReplayGain unless
 `AuGainScanSettings.measure_streams` is set (it downloads the whole file). The release archives use the system's
-GnuTLS for https on Linux and Windows' own TLS.
+GnuTLS for https on Linux, and the system's own TLS on Windows (Schannel) and macOS (SecureTransport).
 
 ### Playlist files
 ```c
@@ -542,7 +548,16 @@ au_set_upmix(AU_UPMIX_NONE, NULL);              // back to the default
 au_shutdown();   // not from on_event; au_init() may be called again afterwards
 ```
 
-## Python bindings and a player
+## Bindings and a player
+`bindings/csharp` has .NET bindings for every public header (`net8.0` and newer; [its README](bindings/csharp/README.md)),
+the successor of the separate FFAudioSharp project. `dotnet add package Odalith.FFAudioSharp` (4.1.0 and newer)
+brings the native libraries for Windows, Linux and macOS along:
+```csharp
+FFAudio.Init("My Player");
+FFAudio.Play("/music/song.flac");
+await foreach (var e in FFAudio.ReadEventsAsync(token))
+    if (e is TrackEndedEvent { Error: not ResultCode.Ok } failed) Console.WriteLine("could not play: " + failed.Message);
+```
 `bindings/python` has bindings for every public header (ctypes, nothing to compile; [its README](bindings/python/README.md)):
 ```python
 import ffaudio
@@ -721,10 +736,43 @@ without anything depending on timing, so a render from before a change can be co
 
 All suites are run under AddressSanitizer and ThreadSanitizer (`-DFFAUDIO_SANITIZER=thread`, with
 `tests/tsan.supp` for FFmpeg's uninstrumented internals). `manual_player` plays a folder, a cue sheet (or an audio
-file with one inside, or with chapters) or a URL on real hardware for listening tests (Linux and Windows); started
+file with one inside, or with chapters) or a URL on real hardware for listening tests (Linux, Windows and macOS); started
 without arguments it prints its options. `scripts/make_cue_album.sh <album-dir> <out-dir> [rate]` makes a test album for that from an
 album's tracks: one FLAC image (tracks at another sample rate are resampled) and its `album.cue`; the album's files are
 only read.
+
+### Timing on GitHub's macOS runners
+GitHub's macOS runners are virtual machines whose timers wake threads far too late. CI's "Timer jitter" step
+(`tests/timer_jitter.c`, not a CTest) measures it before the tests; 400 sleeps of 5 ms each, late by:
+
+| Machine | typical | worst | more than 20 ms late | wake after a signal |
+|---|---|---|---|---|
+| Linux runner (4 CPUs) | 0.09 ms | 2.9 ms | 0 | under 1 ms |
+| Windows runner (4 CPUs) | 0.5 ms | 1.3 ms | 0 | under 1 ms |
+| A real Intel Mac (2012, macOS 10.15) | 2.5 ms | 12 ms | 0 | under 0.1 ms |
+| macOS VM, arm64 (`macos-15`, 3 CPUs) | 14.5 ms | 30 ms | 102 | under 4 ms |
+| macOS VM, Intel (`macos-15-intel`, 4 CPUs) | 27 ms | 95 ms | 240 | under 10 ms |
+
+Waking a thread with a signal is fine everywhere; only waits with a time limit are late. On those VMs that means:
+- SDL's dummy and disk drivers, which every playback test uses, pace each callback with a sleep, so the audio clock
+  runs slower than real time (even a real Mac's 2.5 ms of timer slack makes it a few percent slow, steadily).
+- ffaudio's decoder refills a track's ring on a timer, as the audio callback must not make system calls to signal
+  it. In normal playback that sleep is measured against 0.25 s of buffered audio, so even 95 ms late is harmless;
+  right after a seek or a format change it polls every 10 ms for the old audio to be dropped, and there a late
+  wake shows up as one callback of silence.
+- The control thread wakes late, so more messages and mixer events pile up at each wake: an ordering bug that
+  could not happen on a fast machine did there (`AU_EVENT_TRACK_STARTED` before `AU_EVENT_TRACK_OPENED`, now
+  fixed and pinned by `race_opened_before_started`).
+
+`test_output` (CTest #7) is the most exposed: it captures real-time output and compares it sample by sample. Its
+checks allow for silence at a seek point, for the reference of the resampled-ranges test having an underrun (it
+is captured again), and for the brief cancelling of two tones in a crossfade, but a crossfade or a join can still
+show a few milliseconds of silence on those VMs. `test_network`'s stall test waits for the stall itself instead of
+assuming a real-time clock.
+
+So a macOS-only failure in CI is not a bug until it is understood: compare that run's "Timer jitter" numbers, and
+run the test on a real Mac. Failures are not retried automatically on purpose: a test that fails now and then is
+how the event-order bug above was found.
 
 ## Roadmap
 - [x] ReplayGain / R128 read from tags automatically (track/album mode, preamp, clipping prevention)
@@ -740,8 +788,10 @@ only read.
 - [x] Verified multichannel (5.1/7.1) playback, configurable downmixing and upmixing
 - [x] Device added/removed notifications for the application
 - [ ] SDL3 port, or native audio backends instead of SDL
-- [x] Release binaries for Linux and Windows
-- [ ] Test macOS, Android and iOS
-- [ ] Update the C# bindings (FFAudioSharp) to this API
+- [x] Release binaries for Linux, Windows and macOS (Intel and Apple silicon)
+- [x] Test macOS (Intel on real hardware; Apple silicon in CI only so far)
+- [ ] Test Android and iOS
+- [x] C# bindings for this API (`bindings/csharp`, replacing the separate FFAudioSharp project)
+- [x] A NuGet package that bundles the native libraries (`Odalith.FFAudioSharp`, from 4.1.0)
 
 Note: this project is not affiliated with FFmpeg, FFplay, or their authors.

@@ -86,6 +86,18 @@ static void audible_range(const Capture *c, size_t *first, size_t *last) {
     *last = i;
 }
 
+// Whether first..last (from audible_range()) holds at least `seconds` of audio, for tests that index around in it.
+// A failed check otherwise: a test whose tracks did not play (a capture of silence) fails instead of reading outside
+// the capture (it crashed test_output when every track failed to open, on macOS with an FFmpeg without soxr).
+static bool audible_for(const Capture *c, const size_t first, const size_t last, const double seconds, const char *what) {
+    const size_t n = last > first ? last - first : 0;
+    if (n >= (size_t)(seconds * c->rate)) return true;
+    fprintf(stderr, "CHECK FAILED %s: %.3f s audible, the check needs %.3f s\n", what, c->rate ? (double)n / c->rate : 0.0,
+            seconds);
+    tc_failures++;
+    return false;
+}
+
 // Longest run of near-silent frames between first and last
 static size_t longest_silence(const Capture *c, size_t first, size_t last) {
     size_t run = 0, best = 0;
@@ -193,6 +205,7 @@ static void test_fade_out_on_stop(void) {
 
     size_t first, last;
     audible_range(&c, &first, &last);
+    if (!audible_for(&c, first, last, 0.4, "stop fade")) { free(c.samples); return; }
     // The end of the capture must taper: the last 0.3 s of audio gets quieter
     const size_t fade_frames = (size_t)(0.3 * c.rate);
     float early = 0, late = 0;
@@ -238,6 +251,7 @@ static void check_user_filter(const char *name) {
 
     size_t first, last;
     audible_range(&c, &first, &last);
+    if (!audible_for(&c, first, last, 1.4, name)) { free(c.samples); return; }   // 1 s, then 0.2 s of the next
     float p1 = 0, p2 = 0;
     const size_t mid = first + (size_t)c.rate; // join point
     for (size_t i = first + c.rate / 10; i < mid - c.rate / 10; i++) p1 = fmaxf(p1, frame_peak(&c, i));
@@ -848,8 +862,12 @@ static void check_exact_seek(const char *what, const AuPlayOptions *pc, const do
         k++;
         if (chaos_gaps()) while (i < c.frames && counter_at(&c, i) == 0) i++;
     }
-    if (chaos_gaps()) i = skip_silence(&c, i);
-    printf("   %s: played %ld..%ld, then %ld\n", what, first_k, k - 1, i < c.frames ? counter_at(&c, i) : 0);
+    // Silence at the seek itself is allowed: the ring is flushed and the decoder starts over, and on a busy machine
+    // (GitHub's macOS VMs) a callback can come before the first new frames. Which samples play is what is exact.
+    const size_t gap_start = i;
+    i = skip_silence(&c, i);
+    printf("   %s: played %ld..%ld, then %ld after %zu frames of silence\n", what, first_k, k - 1,
+           i < c.frames ? counter_at(&c, i) : 0, i - gap_start);
     CHECK(k > first_k);
     CHECK(counter_run(&c, &i, from_k, last_k, what));
     CHECK(skip_silence(&c, i) == c.frames);
@@ -937,13 +955,24 @@ static void test_lossy_ranges(void) {
 // is lost or doubled and there is no gap or click
 static void test_resampled_ranges(void) {
     static const double bounds[] = { 0, 1.0 / 3.0, 2.5, 0 };
-    start_capture_48k("rs_whole");
-    au_play(fx("long_6s.flac"), NULL);
-    wait_until_idle(1, 10000);
-    Capture w = stop_capture();
+    // The reference: the whole file, played through. It has to be gapless to compare with; on a machine that falls
+    // behind real time now and then (soxr on GitHub's Intel macOS VM: a 626-frame underrun) it is taken again.
+    // A gap in the joined ranges, which is what this test is about, still fails at once.
+    Capture w = { 0 };
+    size_t fw = 0, lw = 0;
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        free(w.samples);
+        start_capture_48k("rs_whole");
+        au_play(fx("long_6s.flac"), NULL);
+        wait_until_idle(1, 10000);
+        w = stop_capture();
+        audible_range(&w, &fw, &lw);
+        if (longest_silence(&w, fw, lw) < 2) break;
+        printf("   the whole file played with a gap of %zu frames (attempt %d)\n", longest_silence(&w, fw, lw), attempt);
+    }
+    CHECK(longest_silence(&w, fw, lw) < 2);
     Capture j = play_ranges("rs_join", "long_6s.flac", bounds, 3);
-    size_t fw, lw, fj, lj;
-    audible_range(&w, &fw, &lw);
+    size_t fj, lj;
     audible_range(&j, &fj, &lj);
     const float jump = largest_jump(&j, fj, lj), step = max_sine_step(&j, fj, lj);
     printf("   44.1 kHz ranges on 48 kHz: %zu frames (whole file %zu), longest silence %zu, largest step %.4f (max %.4f)\n",
@@ -1221,7 +1250,9 @@ static void test_crossfade_into_slow_open(void) {
     size_t silence;
     float jump;
     transition_seconds("crossfade into a late track", &silence, &jump);
-    CHECK(silence < 4);
+    // The bug left 2566 frames (53 ms) of silence. Below 1 ms is the two tracks' tones briefly cancelling in the
+    // crossfade, which depends on when exactly the new track started (6 frames on GitHub's arm64 macOS runner)
+    CHECK(silence < 48);
     CHECK(jump < 1.0f);
 #endif
 }

@@ -958,6 +958,22 @@ static void report_duration(TrackState *t) {
     }
 }
 
+// AU_EVENT_TRACK_OPENED, once per track. Normally from MSG_TRACK_OPENED; but the control thread handles the mixer's
+// events before the messages it took with them, so when it wakes late (a busy machine: GitHub's macOS VMs) a track's
+// MIX_EV_TRACK_STARTED can be handled before its MSG_TRACK_OPENED, and AU_EVENT_TRACK_STARTED went out first. A track
+// only starts once it is open (the worker stores `opened` and publishes its details before decoding), so STARTED
+// reports it first then.
+static void report_opened(TrackState *t) {
+    if (t->opened_reported) return;
+    t->opened_reported = true;
+    SDL_LockMutex(t->seek_mutex);
+    const AuEvent opened = { .type = AU_EVENT_TRACK_OPENED, .handle = t->handle,
+                             .data.opened = { track_duration(t), t->live, t->info ? t->info->seekable : false } };
+    SDL_UnlockMutex(t->seek_mutex);
+    note_add(opened);
+    report_duration(t);
+}
+
 static void handle_track_msg(AudioPlayer *ap, const Msg *msg) {
     CHAOS("handle_track_msg");
     TrackState *t = registry_find(ap, msg->handle);
@@ -965,13 +981,7 @@ static void handle_track_msg(AudioPlayer *ap, const Msg *msg) {
 
     switch (msg->type) {
         case MSG_TRACK_OPENED:
-            SDL_LockMutex(t->seek_mutex);
-            const AuEvent opened = { .type = AU_EVENT_TRACK_OPENED, .handle = t->handle,
-                                     .data.opened = { track_duration(t), t->live,
-                                                      t->info ? t->info->seekable : false } };
-            SDL_UnlockMutex(t->seek_mutex);
-            note_add(opened);
-            report_duration(t);
+            report_opened(t);
             break;
         case MSG_TRACK_FAILED:
             msg_track_failed(ap, t);
@@ -1015,6 +1025,7 @@ static void process_mixer_events(AudioPlayer *ap) {
         if (t->ended) continue;
         switch (e->type) {
             case MIX_EV_TRACK_STARTED:
+                report_opened(t);   // its MSG_TRACK_OPENED may not have been handled yet
                 note_add((AuEvent){ .type = AU_EVENT_TRACK_STARTED, .handle = t->handle });
                 break;
             case MIX_EV_TRACK_LOOPED:
@@ -1272,6 +1283,7 @@ static int control_thread(void *arg) {
 
     while (!shutdown_msg) {
         SDL_SemWaitTimeout(ap->wake_sem, ap->n_tracks || ap->n_dying ? CONTROL_PLAYING_MS : CONTROL_IDLE_MS);
+        CHAOS("control_thread woke");   // a late wake: messages and mixer events pile up (tests/test_races.c)
         SDL_LockMutex(ap->msg_mutex);
         Msg *list = ap->msg_head;
         ap->msg_head = ap->msg_tail = NULL;

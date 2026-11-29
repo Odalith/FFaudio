@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    An application's view of a packed Odalith.FFAudioSharp: restored from a folder like any package, with the native
+    libraries coming from its runtimes/<rid>/native. Not in the solution; nuget.yml runs it on every platform:
+      dotnet run -p:FFAudioSharpVersion=<version> -p:FFAudioSharpFeed=<folder with the .nupkg>
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <RestoreAdditionalProjectSources>$(FFAudioSharpFeed)</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Odalith.FFAudioSharp" Version="$(FFAudioSharpVersion)" />
+  </ItemGroup>
+
+</Project>

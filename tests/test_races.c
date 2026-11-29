@@ -26,6 +26,22 @@ static void race_registration(void) {
     }
 }
 
+// AU_EVENT_TRACK_OPENED comes before the track's AU_EVENT_TRACK_STARTED also when the control thread wakes late
+// (FFAUDIO_CHAOS_AT=control_thread woke=…): it handles the mixer's events before the messages it took with them, so
+// MIX_EV_TRACK_STARTED overtook MSG_TRACK_OPENED. Found on GitHub's macOS runners (the C# bindings' test).
+static void race_opened_before_started(void) {
+    for (int i = 0; i < 3; i++) {
+        tc_reset_events();
+        REQUIRE(au_play(fx("s44_stereo.flac"), NULL) > 0);
+        CHECK(TC_WAIT_FIELD(started, 1, 8000));
+        const TcEvents e = tc_snapshot();
+        CHECK(e.opened == 1);
+        CHECK(e.started_unopened == 0);
+        au_stop();
+        CHECK(TC_WAIT_FIELD(eof, 1, 5000));
+    }
+}
+
 // A broken file as the only track must give AU_EVENT_PREPARE_NEXT whichever of its two ends reaches the control
 // thread first: the mixer's (FFAUDIO_CHAOS_AT=eos stored, failure not posted=…, the failure message is late) or the
 // failure message (FFAUDIO_CHAOS_AT=sdl_audio_callback=…, the callback notices the end late)
@@ -83,6 +99,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(which, "failed_track")) RUN_TEST(race_failed_track);
     else if (!strcmp(which, "pause_after_queue")) RUN_TEST(race_pause_after_queue);
     else if (!strcmp(which, "play_then_queue")) RUN_TEST(race_play_then_queue);
+    else if (!strcmp(which, "opened_before_started")) RUN_TEST(race_opened_before_started);
     else { fprintf(stderr, "unknown case '%s'\n", which); return 2; }
     au_shutdown();
     return tc_finish(which);
