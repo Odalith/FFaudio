@@ -780,6 +780,15 @@ how the event-order bug above was found.
 - [x] Embedded cover art
 - [x] Playlist files (.m3u, .m3u8, .pls)
 - [ ] Playlist organizer (an ordered list with append/insert helpers and history)
+- [ ] Waveform data for seek bars (min/max/RMS per slice of a file, read only, cacheable like the gains)
+- [ ] Lyrics: embedded tags (USLT, SYLT, LYRICS) and `.lrc` files next to the track, with timed lines
+- [ ] Silence-aware crossfades and "skip silence": each track's real start and end (from the analysis), for
+  crossfades that start where the music fades, tighter gapless albums, and podcasts
+- [ ] OS media controls (MPRIS on Linux, System Media Transport Controls on Windows, Now Playing on macOS): media
+  keys, lock screen and taskbar, headset buttons
+- [ ] Bit-perfect / exclusive output (WASAPI exclusive, Core Audio integer and hog mode, ALSA `hw:`), with native
+  backends; native DSD (DoP) after that
+- [ ] Audio fingerprints (Chromaprint, LGPL) for identifying tracks with AcoustID / MusicBrainz
 - [x] Level meters and spectrum
 - [x] Measure R128 / ReplayGain values for files (loudness analysis; read only)
 - [x] Playback speed (tempo with and without pitch change)
@@ -789,9 +798,11 @@ how the event-order bug above was found.
 - [x] Device added/removed notifications for the application
 - [ ] SDL3 port, or native audio backends instead of SDL
 - [x] Release binaries for Linux, Windows and macOS (Intel and Apple silicon)
+- [ ] Linux arm64 release archives and NuGet runtime
 - [x] Test macOS (Intel on real hardware; Apple silicon in CI only so far)
 - [ ] Test Android and iOS
 - [x] C# bindings for this API (`bindings/csharp`, replacing the separate FFAudioSharp project)
 - [x] A NuGet package that bundles the native libraries (`Odalith.FFAudioSharp`, from 4.1.0)
+- [ ] Python bindings on PyPI (`pip install ffaudio`), published with each release
 
 Note: this project is not affiliated with FFmpeg, FFplay, or their authors.
