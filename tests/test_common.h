@@ -80,6 +80,7 @@ typedef struct TcEvents {
     int32_t last_eof_handle;
     int32_t last_started_handle;
     int started_unopened;              // AU_EVENT_TRACK_STARTED for a handle whose AU_EVENT_TRACK_OPENED had not come
+    int started_while_buffering;       // AU_EVENT_TRACK_STARTED while the last AU_EVENT_BUFFERING said it waits
     int32_t opened_handles[64];        // the handles of AU_EVENT_TRACK_OPENED, the first 64
     int n_opened_handles;
     int32_t last_prepare_handle;       // AU_EVENT_PREPARE_NEXT's handle (the track that nears its end)
@@ -186,6 +187,7 @@ static void tc_event_cb(const AuEvent *e, void *ud) {
             SDL_LockMutex(tc_mutex);
             tc_ev.started++;
             tc_ev.last_started_handle = e->handle;
+            if (tc_last_buffering) tc_ev.started_while_buffering++;
             {
                 bool seen = false;
                 for (int i = 0; i < tc_ev.n_opened_handles; i++) seen |= tc_ev.opened_handles[i] == e->handle;
