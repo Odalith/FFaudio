@@ -183,7 +183,7 @@ jobs:
           path: deps
           key: deps-windows-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
 
-      - name: Build FFmpeg and soxr
+      - name: Build FFmpeg, soxr and SDL2
         if: steps.deps.outputs.cache-hit != 'true'
         env:
           CMAKE_GENERATOR: Ninja
@@ -201,8 +201,9 @@ jobs:
       - name: Build ffaudio
         run: |
           export PKG_CONFIG_PATH="$PWD/deps/prefix/lib/pkgconfig"
+          # CMAKE_PREFIX_PATH: build-deps.sh's SDL2, not MSYS2's sdl2-compat (scripts/package.sh refuses that)
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFFAUDIO_SANITIZER=none \
-            -DCMAKE_INSTALL_PREFIX="$PWD/stage"
+            -DCMAKE_INSTALL_PREFIX="$PWD/stage" -DCMAKE_PREFIX_PATH="$PWD/deps/prefix"
           cmake --build build
 
       # The bundled DLLs first; the test fixtures are made with MSYS2's ffmpeg.exe, which finds its own DLLs

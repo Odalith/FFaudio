@@ -96,7 +96,7 @@ if [ "$os" = linux ]; then
     done
     # Copied system libraries that need other bundled ones look next to themselves
     for need in "${bundled[@]}"; do
-        if readelf -d "$root/lib/$need" | grep -q '(NEEDED)' && command -v patchelf > /dev/null; then
+        if readelf -d "$root/lib/$need" | grep '(NEEDED)' > /dev/null && command -v patchelf > /dev/null; then
             patchelf --set-rpath '$ORIGIN' "$root/lib/$need"
         fi
     done
@@ -126,7 +126,7 @@ elif [ "$os" = macos ]; then
         case "$id" in @rpath/*) ;; *) echo "error: $lib is named '$id', not @rpath/..." >&2; exit 1 ;; esac
         deps_of=$(otool -L "$lib" | tail -n +2 | awk '{ print $1 }' | grep -vxF "$id" || true)
         if grep -q '^@rpath/' <<< "$deps_of"; then
-            otool -l "$lib" | grep -A2 LC_RPATH | grep -q 'path @loader_path ' \
+            otool -l "$lib" | grep -A2 LC_RPATH | grep 'path @loader_path ' > /dev/null \
                 || { echo "error: $lib loads @rpath libraries but has no @loader_path rpath" >&2; exit 1; }
         fi
         for dep in $deps_of; do
@@ -136,9 +136,6 @@ elif [ "$os" = macos ]; then
             esac
         done
     done
-    if [ -e "$root/share/licenses/sdl2/LICENSE.txt" ]; then
-        bundled+=("$(head -1 "$root/share/licenses/sdl2/BUILD.txt" | cut -d' ' -f1-2) (zlib license)")
-    fi
 else
     msys="${MINGW_PREFIX:-/ucrt64}"
     msys_bin="$msys/bin"
@@ -174,10 +171,12 @@ else
         done
     }
     bundle_imports
-    # Loaded at run time, so not in any import table: MSYS2's SDL2.dll is sdl2-compat, which runs on SDL3.dll
-    if [ -e "$root/bin/SDL2.dll" ] && strings -a "$root/bin/SDL2.dll" | grep -qx 'SDL3.dll'; then
-        bundle_dll SDL3.dll || { echo "error: SDL2.dll needs SDL3.dll, which is not installed" >&2; exit 1; }
-        bundle_imports
+    # SDL2.dll comes from build-deps.sh. MSYS2's is sdl2-compat, which loads SDL3.dll at run time with a plain
+    # LoadLibrary (not next to itself) and shows a message box, waiting for a click, when that fails: it hung a .NET
+    # application using the NuGet package, whose DLLs are in runtimes/win-x64/native, not next to the executable
+    if [ -e "$root/bin/SDL2.dll" ] && strings -a "$root/bin/SDL2.dll" | grep -x 'SDL3.dll' > /dev/null; then
+        echo "error: bin/SDL2.dll is sdl2-compat (it loads SDL3.dll at run time): build SDL2 with build-deps.sh" >&2
+        exit 1
     fi
     # Libraries FFmpeg linked statically (MSYS2 has only a static libbs2b): their code is in the DLLs, so their
     # licenses come along
@@ -188,6 +187,11 @@ else
     fi
     # Import libraries are not needed to run, but let applications link against the bundled DLLs
     rm -f "$root"/lib/*.def 2>/dev/null || true
+fi
+
+# SDL2 built by build-deps.sh (macOS, Windows), for the README
+if [ -e "$root/share/licenses/sdl2/LICENSE.txt" ]; then
+    bundled+=("$(head -1 "$root/share/licenses/sdl2/BUILD.txt" | cut -d' ' -f1-2) (zlib license)")
 fi
 
 # What is inside and under which terms
@@ -224,8 +228,7 @@ fi
             echo "Apple silicon (arm64): built and tested on GitHub's macOS runners, not yet on a real Mac."
         fi
     else
-        echo "  bin/                libffaudio.dll and every DLL it needs (FFmpeg, soxr, SDL2, MinGW runtime)."
-        echo "                      SDL2.dll is sdl2-compat, which runs on SDL3.dll: ship both"
+        echo "  bin/                libffaudio.dll and every DLL it needs (FFmpeg, soxr, SDL2, MinGW runtime)"
         echo "  lib/                import libraries (.dll.a) for MinGW; pkg-config and CMake files as on Linux"
         echo
         echo "Built with MSYS2 UCRT64 (GCC). Ship the DLLs from bin/ next to your executable."

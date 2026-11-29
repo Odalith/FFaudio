@@ -33,6 +33,7 @@ jobs:
     name: Pack
     # macOS: otool gives the macOS libraries their install names (scripts/stage-native.sh)
     runs-on: macos-15
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
@@ -91,6 +92,8 @@ jobs:
     name: Package on ${{ matrix.rid }}
     needs: pack
     runs-on: ${{ matrix.runner }}
+    # The smoke test has its own watchdog (90 s); this is for anything before it (a message box at load time hung it)
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -126,7 +129,8 @@ jobs:
         env:
           SDL_AUDIODRIVER: dummy
         run: |
-          if ! unzip -l nupkg/*.nupkg | grep -q "runtimes/${{ matrix.rid }}/native/"; then
+          # (grep without -q: -q would stop unzip with SIGPIPE, and bash -o pipefail read that as "not there")
+          if ! unzip -l nupkg/*.nupkg | grep "runtimes/${{ matrix.rid }}/native/" > /dev/null; then
             echo "::notice::The package has no ${{ matrix.rid }} libraries: the release has no archive for it"
             exit 0
           fi
@@ -138,6 +142,7 @@ jobs:
     needs: [ pack, smoke ]
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     environment: nuget
     permissions:
       contents: read

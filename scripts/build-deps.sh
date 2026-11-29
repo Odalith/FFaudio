@@ -16,8 +16,10 @@
 # Usage: scripts/build-deps.sh <install-prefix> [work-dir]
 # The source tarballs are kept in the work dir (default ./deps-build); releases attach them.
 # Environment: JOBS (default: all cores), EXTRA_CONFIGURE (more FFmpeg configure options)
-# macOS also gets SDL2 (2.x, zlib license), which it does not have as a system library. Libraries there find each
-# other through @rpath (install names) and @loader_path; MACOSX_DEPLOYMENT_TARGET sets the oldest macOS they run on.
+# macOS and Windows also get SDL2 (2.x, zlib license): macOS has none to rely on, and MSYS2's SDL2.dll is
+# sdl2-compat, which loads SDL3.dll at run time with a plain LoadLibrary and shows a message box (waiting for a click)
+# when that is not next to the executable, as in a NuGet package's runtimes/win-x64/native. Libraries on macOS find
+# each other through @rpath (install names) and @loader_path; MACOSX_DEPLOYMENT_TARGET sets the oldest macOS they run on.
 #
 # Needs: curl, tar, a C compiler, make, cmake, pkg-config, nasm (x86); libbs2b and (Linux) GnuTLS development files
 # are optional: without GnuTLS there is no https on Linux. On macOS neither is used (a library from Homebrew would
@@ -47,10 +49,11 @@ cd "$work"
 # Linux: every library finds the others next to itself (RUNPATH $ORIGIN), so a release archive works wherever it
 # is unpacked
 # macOS: the same with @rpath install names and an @loader_path rpath
-linux=0 macos=0
+linux=0 macos=0 windows=0
 case "$(uname -s)" in
-    Linux)  linux=1 ;;
-    Darwin) macos=1 ;;
+    Linux)        linux=1 ;;
+    Darwin)       macos=1 ;;
+    MINGW*|MSYS*) windows=1 ;;
 esac
 
 sha256() {
@@ -110,16 +113,16 @@ echo "soxr $SOXR_VERSION ($soxr_tarball, sha256 $SOXR_SHA256), built without Ope
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
 #+-----------------------------------------------------+
-#| SDL2 (macOS)                                        |
+#| SDL2 (macOS, Windows)                               |
 #+-----------------------------------------------------+
 
-if [ $macos = 1 ]; then
+if [ $macos = 1 ] || [ $windows = 1 ]; then
     sdl_tarball="SDL2-$SDL2_VERSION.tar.gz"
     fetch "$sdl_tarball" "$SDL2_SHA256" "https://github.com/libsdl-org/SDL/releases/download/release-$SDL2_VERSION/$sdl_tarball"
     rm -rf "SDL2-$SDL2_VERSION" sdl2-build
     tar xf "$sdl_tarball"
     cmake -S "SDL2-$SDL2_VERSION" -B sdl2-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
-        -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF -DCMAKE_INSTALL_NAME_DIR=@rpath \
+        -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF $( [ $macos = 1 ] && echo "-DCMAKE_INSTALL_NAME_DIR=@rpath" ) \
         ${CMAKE_GENERATOR:+-G "$CMAKE_GENERATOR"}
     cmake --build sdl2-build --parallel "$jobs"
     cmake --install sdl2-build

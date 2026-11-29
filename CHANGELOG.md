@@ -18,6 +18,14 @@
   application on each platform, and pushed to nuget.org when a release is published (`.github/workflows/nuget.yml`,
   trusted publishing).
 
+### Fixed
+- Windows release archive: `SDL2.dll` was MSYS2's sdl2-compat, which loads `SDL3.dll` with a plain `LoadLibrary`
+  (found only next to the executable, in the system folders or on PATH) and, when that fails, shows a message box
+  that waits for a click. An application whose DLLs are not next to its executable hung at start: one using the
+  NuGet package (its DLLs are in `runtimes/win-x64/native`), or a C/C++ program loading ffaudio from a subfolder.
+  The archive now has SDL2 2.32.10 built by `scripts/build-deps.sh` (as on macOS) and no `SDL3.dll`; `package.sh`
+  refuses an sdl2-compat `SDL2.dll`.
+
 ### Development
 - macOS: `scripts/build-deps.sh` builds for it (SDL2 2.32 too, `MACOSX_DEPLOYMENT_TARGET` honoured) and
   `scripts/package.sh` packs it, checking with `otool` that every library is bundled or part of macOS. The test

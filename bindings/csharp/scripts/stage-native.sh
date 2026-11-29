@@ -63,6 +63,18 @@ for spec in linux-x64:linux-x86_64.tar.xz:libffaudio.so.4 win-x64:windows-x86_64
                 cp -L "$f" "$dest/$n"
             done ;;
         win-x64)
+            # An SDL2.dll that is sdl2-compat loads SDL3.dll with a plain LoadLibrary, which does not look in
+            # runtimes/win-x64/native, and then waits on a message box: the archives before 4.1.0 have one
+            # (grep without -q: -q would stop strings with SIGPIPE, which pipefail reads as "not found")
+            if strings -a "$root/bin/SDL2.dll" 2>/dev/null | grep -x 'SDL3.dll' > /dev/null; then
+                if [ "$require" = --require-all ]; then
+                    echo "error: $(basename "$archive"): SDL2.dll is sdl2-compat, which can not work from a NuGet package" >&2
+                    exit 1
+                fi
+                echo "note: $(basename "$archive"): SDL2.dll is sdl2-compat (it hangs a NuGet application): the package has no $rid"
+                rmdir "$dest" "$(dirname "$dest")"
+                continue
+            fi
             cp "$root"/bin/*.dll "$dest/" ;;
         osx-*)
             command -v otool > /dev/null || { echo "error: the macOS archives need otool: run this on macOS" >&2; exit 1; }

@@ -11,26 +11,39 @@ if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FFAUDIO_LIBRARY"))
     return 2;
 }
 
+// A native library that blocks (sdl2-compat waiting on a message box for a click once hung this for hours): fail
+// within 90 s instead. FailFast, as an ordinary exit could wait for the very lock a hanging DLL load holds.
+var step = "loading the library";
+new Thread(() =>
+{
+    Thread.Sleep(TimeSpan.FromSeconds(90));
+    Environment.FailFast($"package smoke test stuck for 90 s while {Volatile.Read(ref step)}");
+}) { IsBackground = true }.Start();
+
 var wav = Path.Combine(Path.GetTempPath(), $"ffaudio-package-smoke-{Environment.ProcessId}.wav");
 WriteSine(wav, 44100, 1.5);
 try
 {
     Console.WriteLine($"ffaudio {FFAudio.Version} on {RuntimeInformation.RuntimeIdentifier}");
 
+    step = "probing";
     var info = FFAudio.Probe(wav);
     Check(info.Codec == "pcm_s16le" && info.SampleRate == 44100 && info.Channels == 2, $"probe: {info.Codec} {info.SampleRate} Hz");
     Check(Math.Abs(info.Duration - 1.5) < 0.01, $"duration {info.Duration}");
 
+    step = "measuring loudness";
     var loudness = Loudness.Analyze(wav);
     Check(!loudness.Silent && loudness.IntegratedLufs < 0, $"loudness {loudness.IntegratedLufs:F2} LUFS");
 
     using (var fb = new FilterBuilder().AddEqualizer(new Equalizer(), "eq").AddLimiter())
         Check(fb.Filters.Contains("alimiter") && fb.Filters.Contains("equalizer@eq_"), $"filter string built ({fb.Filters.Length} characters)");
 
+    step = "starting the player";
     GainCache.SetFile("");   // memory only: nothing is written to the user's cache
     FFAudio.Init("package smoke test");
     try
     {
+        step = "playing";
         var handle = FFAudio.Play(wav);
         TrackEndedEvent? ended = null;
         var deadline = DateTime.UtcNow.AddSeconds(30);
@@ -41,6 +54,7 @@ try
     }
     finally
     {
+        step = "shutting down";
         FFAudio.Shutdown();
     }
     Console.WriteLine("package smoke test passed");

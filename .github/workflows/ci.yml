@@ -133,8 +133,8 @@ jobs:
       - name: The bindings' tests are there
         if: matrix.sanitizer == 'none'
         run: |
-          ctest --test-dir build -N | grep -q csharp_bindings || { echo "::error::csharp_bindings is not registered (no .NET SDK found)"; exit 1; }
-          ctest --test-dir build -N | grep -q python_bindings || { echo "::error::python_bindings is not registered"; exit 1; }
+          ctest --test-dir build -N | grep csharp_bindings > /dev/null || { echo "::error::csharp_bindings is not registered (no .NET SDK found)"; exit 1; }
+          ctest --test-dir build -N | grep python_bindings > /dev/null || { echo "::error::python_bindings is not registered"; exit 1; }
 
       # How late sleeping threads wake on this runner (tests/timer_jitter.c): informational, to compare GitHub's
       # macOS VMs, whose timing-sensitive tests flake, with the other runners (readme: "Timing on GitHub's macOS runners")
@@ -201,8 +201,8 @@ jobs:
 
       - name: The bindings' tests are there
         run: |
-          ctest --test-dir build -N | grep -q csharp_bindings || { echo "::error::csharp_bindings is not registered (no .NET SDK found)"; exit 1; }
-          ctest --test-dir build -N | grep -q python_bindings || { echo "::error::python_bindings is not registered"; exit 1; }
+          ctest --test-dir build -N | grep csharp_bindings > /dev/null || { echo "::error::csharp_bindings is not registered (no .NET SDK found)"; exit 1; }
+          ctest --test-dir build -N | grep python_bindings > /dev/null || { echo "::error::python_bindings is not registered"; exit 1; }
 
       # How late sleeping threads wake on this runner (tests/timer_jitter.c): informational, to compare GitHub's
       # macOS VMs, whose timing-sensitive tests flake, with the other runners (readme: "Timing on GitHub's macOS runners")
@@ -264,7 +264,7 @@ jobs:
 
       - name: The bindings' tests are there
         run: |
-          ctest --test-dir build -N | grep -q csharp_bindings || { echo "::error::csharp_bindings is not registered (no .NET SDK found)"; exit 1; }
+          ctest --test-dir build -N | grep csharp_bindings > /dev/null || { echo "::error::csharp_bindings is not registered (no .NET SDK found)"; exit 1; }
 
       # How late sleeping threads wake on this runner (tests/timer_jitter.c): informational, to compare GitHub's
       # macOS VMs, whose timing-sensitive tests flake, with the other runners (readme: "Timing on GitHub's macOS runners")
