@@ -343,12 +343,13 @@ static void test_player_measures_missing(void) {
     }
     CHECK(fabs(later - 5.0) < 0.1);
 
-    // Tagged files are never measured
+    // Tagged files are never measured. By this file's own callbacks: the scan above stores its value (which the loop
+    // saw) before it calls on_cached, so that callback can still come now (the chaos build's "notify" point)
     reset_done();
     h = au_play(fx("rg_tagged.flac"), NULL);
     CHECK(fabs(gain_when_open(h) + 6.0) < 0.01);
     tc_sleep_ms(200);
-    CHECK(done_count() == 0);
+    CHECK(done_index("rg_tagged.flac") < 0);
     CHECK(!au_gain_cache_get(fx("rg_tagged.flac"), NULL));
 
     // measure_missing off: nothing is requested
