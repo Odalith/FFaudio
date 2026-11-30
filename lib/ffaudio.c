@@ -958,6 +958,21 @@ static void report_duration(TrackState *t) {
     }
 }
 
+// AU_EVENT_BUFFERING for a network track: on every change, and progress every 500 ms while it waits for data.
+// Housekeeping reports every track; a track's start reports its own first, as the end of the wait comes before the
+// start (the mixer only takes a track that is not buffering), but the control thread handles the mixer's events
+// before housekeeping, so AU_EVENT_TRACK_STARTED came before the AU_EVENT_BUFFERING that ended the wait.
+static void report_buffering(TrackState *t, const uint32_t now) {
+    if (t->ended || !t->network) return;
+    const int b = ffa_load(&t->buffering);
+    if (b != t->buffering_reported || (b && now - t->buffering_note_ticks >= 500)) {
+        note_add((AuEvent){ .type = AU_EVENT_BUFFERING, .handle = t->handle,
+                            .data.buffering = { b != 0, ffa_load(&t->buffered_ms) / 1000.0 } });
+        t->buffering_reported = b;
+        t->buffering_note_ticks = now;
+    }
+}
+
 // AU_EVENT_TRACK_OPENED, once per track. Normally from MSG_TRACK_OPENED; but the control thread handles the mixer's
 // events before the messages it took with them, so when it wakes late (a busy machine: GitHub's macOS VMs) a track's
 // MIX_EV_TRACK_STARTED can be handled before its MSG_TRACK_OPENED, and AU_EVENT_TRACK_STARTED went out first. A track
@@ -1025,7 +1040,8 @@ static void process_mixer_events(AudioPlayer *ap) {
         if (t->ended) continue;
         switch (e->type) {
             case MIX_EV_TRACK_STARTED:
-                report_opened(t);   // its MSG_TRACK_OPENED may not have been handled yet
+                report_opened(t);                     // its MSG_TRACK_OPENED may not have been handled yet
+                report_buffering(t, SDL_GetTicks());  // and the end of its wait for data, from housekeeping
                 note_add((AuEvent){ .type = AU_EVENT_TRACK_STARTED, .handle = t->handle });
                 break;
             case MIX_EV_TRACK_LOOPED:
@@ -1158,17 +1174,7 @@ static void housekeeping(AudioPlayer *ap) {
 
     // Network tracks waiting for data: every change, and progress every 500 ms while it lasts
     const uint32_t now = SDL_GetTicks();
-    for (int i = 0; i < ap->n_tracks; i++) {
-        TrackState *t = ap->tracks[i];
-        if (t->ended || !t->network) continue;
-        const int b = ffa_load(&t->buffering);
-        if (b != t->buffering_reported || (b && now - t->buffering_note_ticks >= 500)) {
-            note_add((AuEvent){ .type = AU_EVENT_BUFFERING, .handle = t->handle,
-                                .data.buffering = { b != 0, ffa_load(&t->buffered_ms) / 1000.0 } });
-            t->buffering_reported = b;
-            t->buffering_note_ticks = now;
-        }
-    }
+    for (int i = 0; i < ap->n_tracks; i++) report_buffering(ap->tracks[i], now);
 
     // Devices coming and going, as seen by device_event_watch. SDL3 (under sdl2-compat) only delivers device events
     // while the queue is pumped: an application with SDL video does that itself, on the thread SDL requires for

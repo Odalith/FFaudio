@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.1.1 (2026-11-30)
+
+### Fixed
+- A network track's `AU_EVENT_TRACK_STARTED` could come before the `AU_EVENT_BUFFERING` (not active) that ended its
+  wait for data, when the control thread saw both at one wake-up (it handles the mixer's events first). The end of
+  the wait is now always reported first, as it happens first. (The same kind of order fix as 4.1.0's
+  `AU_EVENT_TRACK_OPENED` before `AU_EVENT_TRACK_STARTED`.)
+- The ReplayGain background queue skipped a request for a path whose measurement had just been stored but whose
+  `on_cached` callback had not returned yet, as if it were still being measured: after an `au_gain_cache_remove()`
+  in that moment (from the callback, or another thread) the value never came back. A job now leaves the queue's
+  bookkeeping when its values are stored, before its callbacks; an album's tracks are all stored before its first
+  callback.
+
+### Development
+- The NuGet workflow's manual run before publishing takes a draft release's archives from its Release workflow
+  run (a draft is not visible to the workflow's read-only token).
+- Tests: `test_preroll` checks the order of buffering and start events itself; `test_request_again_from_callback`.
+- `scripts/dev/golden.sh` renders the reference from the current build's fixtures: since 4.1.0 a tag's own build
+  fetches the pinned fixture archive, so the nightly comparison with `v4.1.0` played different files and failed.
+  The nightly jobs retry package downloads.
+
 ## 4.1.0 (2026-11-28)
 
 ### Added

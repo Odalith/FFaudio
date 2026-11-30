@@ -34,6 +34,9 @@ jobs:
     # macOS: otool gives the macOS libraries their install names (scripts/stage-native.sh)
     runs-on: macos-15
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read   # a draft release's archives, from its Release workflow run (below)
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
@@ -62,13 +65,36 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "archives of $tag, package version $version"
 
+      # From the release; a draft is not visible to this read-only token (GitHub finds releases by tag only once they
+      # are published), so for a manual test run before publishing they come from the tag's Release workflow run,
+      # the same files it attached to the draft. A draft is never pushed.
       - name: Download the release's archives
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
-          gh release download "${{ steps.v.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --dir archives \
-            --pattern 'ffaudio-*-linux-x86_64.tar.xz*' --pattern 'ffaudio-*-windows-x86_64.zip*' \
-            --pattern 'ffaudio-*-macos-*.tar.gz*'
+          mkdir -p archives
+          if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir archives \
+               --pattern 'ffaudio-*-linux-x86_64.tar.xz*' --pattern 'ffaudio-*-windows-x86_64.zip*' \
+               --pattern 'ffaudio-*-macos-*.tar.gz*' 2> download.err; then
+            echo "archives of the published release $TAG"
+          elif grep 'release not found' download.err > /dev/null; then
+            if [ "$PUBLISH" = true ]; then
+              echo "::error::$TAG is not a published release (a draft?): publish it first, which pushes the package by itself"
+              exit 1
+            fi
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch "$TAG" --event push \
+                  --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$run" ] || { echo "::error::no release $TAG, and no successful Release workflow run for it"; exit 1; }
+            echo "$TAG is not published (a draft): the archives of its Release workflow run $run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --dir run-artifacts \
+              --name linux-x86_64 --name windows-x86_64 --name macos-x86_64 --name macos-arm64
+            find run-artifacts -type f -name 'ffaudio-*' -exec mv {} archives/ \;
+          else
+            cat download.err >&2
+            exit 1
+          fi
           ls -la archives
 
       # A package that is pushed must have every platform; a test build takes what the release has

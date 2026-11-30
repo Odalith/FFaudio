@@ -311,6 +311,90 @@ static double gain_when_open(const int32_t handle) {
     return db;
 }
 
+// Asked for again from inside its own on_cached, after its entry was removed: measured again. The job has stored
+// its value by then, so it must not count as being measured any more (before 4.1.1 the request was skipped as a
+// duplicate, and the value never came back)
+static const char *again_path = NULL;   // remove this one and ask for it again, once (guarded by done_lock)
+static bool again_album = false;
+static int again_queued = -1;           // what that request returned
+
+static void on_cached_again(const char *path, int result, const AuReplayGain *rg, void *user) {
+    on_cached(path, result, rg, user);
+    SDL_LockMutex(done_lock);
+    const bool mine = again_path && !strcmp(path, again_path) && result == AU_OK;
+    if (mine) again_path = NULL;
+    SDL_UnlockMutex(done_lock);
+    if (!mine) return;
+    au_gain_cache_remove(path);
+    int queued;
+    if (again_album) {
+        const char *album[2] = { fx("ld_m23_48k.flac"), fx("ld_m33_48k.flac") };
+        queued = au_gain_scan_request_album(album, 2, AU_SCAN_PREFETCH);
+    }
+    else {
+        queued = au_gain_scan_request(&path, 1, AU_SCAN_PREFETCH);
+    }
+    SDL_LockMutex(done_lock);
+    again_queued = queued;
+    SDL_UnlockMutex(done_lock);
+}
+
+static bool wait_done(const int n, const uint32_t timeout_ms) {
+    const uint32_t end = SDL_GetTicks() + timeout_ms;
+    while (done_count() < n || au_gain_scan_pending() > 0) {
+        if ((int32_t)(end - SDL_GetTicks()) <= 0) return false;
+        SDL_Delay(5);
+    }
+    return true;
+}
+
+static void test_request_again_from_callback(void) {
+    const AuGainScanSettings cfg = { .threads = 1, .on_cached = on_cached_again };
+    REQUIRE(au_set_gain_scan(&cfg) == AU_OK);
+
+    // One file
+    const char *f = scan_file(20);
+    au_gain_cache_remove(f);
+    reset_done();
+    SDL_LockMutex(done_lock);
+    again_path = f;
+    again_album = false;
+    again_queued = -1;
+    SDL_UnlockMutex(done_lock);
+    CHECK(au_gain_scan_request(&f, 1, AU_SCAN_PREFETCH) == 1);
+    CHECK(wait_done(2, 10000));
+    SDL_LockMutex(done_lock);
+    const int file_queued = again_queued;
+    SDL_UnlockMutex(done_lock);
+    printf("   file asked for again from its callback: %d queued, %d callbacks\n", file_queued, done_count());
+    CHECK(file_queued == 1);
+    CHECK(done_count() == 2);
+    CHECK(au_gain_cache_get(f, NULL));
+
+    // An album: its tracks are stored together, then their callbacks come
+    const char *album[2] = { fx("ld_m23_48k.flac"), fx("ld_m33_48k.flac") };
+    au_gain_cache_remove(album[0]);
+    au_gain_cache_remove(album[1]);
+    reset_done();
+    SDL_LockMutex(done_lock);
+    again_path = album[0];
+    again_album = true;
+    again_queued = -1;
+    SDL_UnlockMutex(done_lock);
+    CHECK(au_gain_scan_request_album(album, 2, AU_SCAN_PREFETCH) == 2);
+    CHECK(wait_done(4, 20000));
+    SDL_LockMutex(done_lock);
+    const int album_queued = again_queued;
+    SDL_UnlockMutex(done_lock);
+    printf("   album asked for again from its first callback: %d queued, %d callbacks\n", album_queued, done_count());
+    CHECK(album_queued == 2);
+    CHECK(done_count() == 4);
+    AuReplayGain a;
+    CHECK(au_gain_cache_get(album[0], &a) && !isnan(a.album_gain_db));
+
+    configure(1);
+}
+
 static void test_player_measures_missing(void) {
     reset_done();
     configure(1);
@@ -388,6 +472,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_configure_and_stop);
     RUN_TEST(test_configure_from_callback);
     RUN_TEST(test_album_with_unmeasurable_file);
+    RUN_TEST(test_request_again_from_callback);
     RUN_TEST(test_player_measures_missing);
 
     au_gain_scan_stop();

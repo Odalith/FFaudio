@@ -253,7 +253,9 @@ static void test_preroll(void) {
     const TcEvents e = tc_snapshot();
     printf("   first sample after %u ms; buffering on %d, off %d\n", took, e.buffering_on, e.buffering_off);
     CHECK(took >= 600);
+    // The end of the wait is reported before the start (the Windows chaos leg saw the start first: off 0)
     CHECK(e.buffering_on >= 1 && e.buffering_off >= 1);
+    CHECK(e.started_while_buffering == 0);
     au_stop();
     CHECK(TC_WAIT_FIELD(eof, 1, 3000));
     CHECK(au_set_network(NULL) == AU_OK);
