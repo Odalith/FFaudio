@@ -796,6 +796,11 @@ how the event-order bug above was found.
 - [x] Cue sheets and chapters, sample-exact gapless playback of track ranges inside one file
 - [x] Verified multichannel (5.1/7.1) playback, configurable downmixing and upmixing
 - [x] Device added/removed notifications for the application
+- [ ] Decoded audio for the application instead of a device, in two forms: a decoder helper (a file or stream to PCM in
+  the format asked for, without the player, like the loudness analysis; the waveform, fingerprint and silence items
+  would build on it), and the player rendering into the application's own audio output (`au_render()` from its
+  audio thread instead of SDL's callback, with gapless, crossfades, ReplayGain, filters and meters; also faster than
+  real time, offline)
 - [ ] SDL3 port, or native audio backends instead of SDL
 - [x] Release binaries for Linux, Windows and macOS (Intel and Apple silicon)
 - [ ] Linux arm64 release archives and NuGet runtime
