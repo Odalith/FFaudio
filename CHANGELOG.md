@@ -17,6 +17,9 @@
 - The NuGet workflow's manual run before publishing takes a draft release's archives from its Release workflow
   run (a draft is not visible to the workflow's read-only token).
 - Tests: `test_preroll` checks the order of buffering and start events itself; `test_request_again_from_callback`.
+- `scripts/dev/golden.sh` renders the reference from the current build's fixtures: since 4.1.0 a tag's own build
+  fetches the pinned fixture archive, so the nightly comparison with `v4.1.0` played different files and failed.
+  The nightly jobs retry package downloads.
 
 ## 4.1.0 (2026-11-28)
 
