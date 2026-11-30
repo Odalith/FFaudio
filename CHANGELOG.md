@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.1.1 (unreleased)
+## 4.1.1 (2026-11-30)
 
 ### Fixed
 - A network track's `AU_EVENT_TRACK_STARTED` could come before the `AU_EVENT_BUFFERING` (not active) that ended its
