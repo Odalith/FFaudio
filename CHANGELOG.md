@@ -25,6 +25,11 @@
 - Linux arm64: release archives (`linux-arm64`, glibc 2.39 or newer, SDL2 from the system, as on x86_64), a
   `linux-arm64` runtime in the NuGet package, and a CI leg, all on GitHub's arm64 runners.
 
+- The Python bindings on PyPI (`pip install ffaudio`): wheels for Windows x64, Linux x64 and arm64 and macOS (Intel
+  and Apple silicon) with the release's libraries inside (`ffaudio/_libs`; Linux uses the system's SDL2), built,
+  installed and tested on each platform and uploaded when a release is published (`.github/workflows/pypi.yml`,
+  PyPI's trusted publishing).
+
 ### Fixed
 - `au_play_options_set_replaygain()` with values that are all NaN (`AU_REPLAYGAIN_NONE`) switched the ReplayGain cache
   and the file's tags off for that track, as an override without values; the readme's cue sheet example passed a

@@ -36,6 +36,9 @@ def _candidates():
     names = (["libffaudio.dll", "libffaudio-4.dll", "ffaudio.dll"] if sys.platform == "win32" else
              ["libffaudio.4.dylib", "libffaudio.dylib"] if sys.platform == "darwin" else
              ["libffaudio.so.4", "libffaudio.so"])
+    # A wheel from PyPI (since 4.2): the libraries in ffaudio/_libs
+    for n in names:
+        yield os.path.join(here, "_libs", n)
     # A release archive: <root>/python/ffaudio, the library in <root>/lib (or <root>/bin on Windows)
     for rel in ("../../bin", "../../lib", "../../lib64", ".."):
         for n in names:
@@ -62,7 +65,10 @@ def _load():
                 except OSError:
                     pass
             errors.append(f"{path}: {e}")
-    raise ImportError("libffaudio (version 4) not found; set FFAUDIO_LIBRARY to its path\n  " + "\n  ".join(errors))
+    hint = ("\n(on Linux, ffaudio needs the system's SDL2: libsdl2-2.0-0 on Debian/Ubuntu, sdl2 on Arch/Fedora)"
+            if sys.platform.startswith("linux") else "")
+    raise ImportError("libffaudio (version 4) not found; set FFAUDIO_LIBRARY to its path\n  " + "\n  ".join(errors)
+                      + hint)
 
 
 lib = _load()

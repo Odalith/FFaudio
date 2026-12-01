@@ -19,12 +19,21 @@ while True:
             print("could not play:", msg)
 ```
 
+## Installing
+
+From 4.2, `pip install ffaudio` installs the bindings with ffaudio, FFmpeg (an LGPL build for playback) and soxr
+inside, for Windows x64, Linux x64 and arm64, and macOS (Intel 10.15+, Apple silicon 11+); on Windows and macOS SDL2
+too. On Linux SDL2 comes from the system (`libsdl2-2.0-0` on Debian/Ubuntu, `sdl2` on Arch/Fedora), and glibc 2.39
+or newer is needed (Ubuntu 24.04, Debian 13, Fedora 40). There is no source package: the wheels carry the release's
+libraries.
+
 ## Finding the library
 
 In this order:
 1. `FFAUDIO_LIBRARY`, the path to `libffaudio.so.4` / `libffaudio.dll`.
-2. Next to the package, as in a release archive: `python/ffaudio` with the library in `lib/` (or `bin/`).
-3. The system's library path, for an installed ffaudio.
+2. Inside the package (`ffaudio/_libs`), as the wheels from PyPI have it.
+3. Next to the package, as in a release archive: `python/ffaudio` with the library in `lib/` (or `bin/`).
+4. The system's library path, for an installed ffaudio.
 
 The bindings check that the library is version 4.
 

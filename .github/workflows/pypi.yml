@@ -1,0 +1,181 @@
+name: PyPI
+
+# Builds the wheels of the Python bindings (bindings/python) with the native libraries of a release's archives, one per
+# platform (bindings/python/scripts/build_wheels.py, from what bindings/csharp/scripts/stage-native.sh stages), installs
+# and tests each on its platform, and uploads them to PyPI as `ffaudio` when a release is published: publishing the
+# draft that release.yml makes is the go-ahead, as a version on PyPI can never be replaced. The upload uses PyPI's
+# trusted publishing (no token is stored): it needs a publisher on pypi.org for the project ffaudio with this
+# repository, the workflow pypi.yml and the environment pypi.
+#
+# Pull requests that change the bindings, and manual runs, build and test the wheels from a release's archives (the
+# latest one unless a tag is given) as a development version, without uploading.
+on:
+  release:
+    types: [ published ]
+  pull_request:
+    paths: [ 'bindings/python/**', '.github/workflows/pypi.yml' ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag whose archives go into the wheels (empty: the latest release)"
+        required: false
+        default: ''
+      publish:
+        description: "Upload to PyPI (the release must be published)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the wheels
+    # macOS: otool gives the macOS libraries their install names (stage-native.sh)
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read   # a draft release's archives, from its Release workflow run (below)
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+
+      - name: Which release
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$EVENT" = release ]; then tag="$RELEASE_TAG"
+          elif [ -n "$INPUT_TAG" ]; then tag="$INPUT_TAG"
+          else tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName); fi
+          version="${tag#v}"
+          # Only what is uploaded gets the release's own version; test builds are development versions of it
+          if [ "$EVENT" != release ] && [ "$PUBLISH" != true ]; then version="$version.dev$GITHUB_RUN_NUMBER"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "archives of $tag, wheel version $version"
+
+      # As in nuget.yml: from the release, or for a test run before publishing from the tag's Release workflow run
+      - name: Download the release's archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          mkdir -p archives
+          if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir archives \
+               --pattern 'ffaudio-*-linux-*.tar.xz*' --pattern 'ffaudio-*-windows-x86_64.zip*' \
+               --pattern 'ffaudio-*-macos-*.tar.gz*' 2> download.err; then
+            echo "archives of the published release $TAG"
+          elif grep 'release not found' download.err > /dev/null; then
+            if [ "$PUBLISH" = true ]; then
+              echo "::error::$TAG is not a published release (a draft?): publish it first, which uploads the wheels by itself"
+              exit 1
+            fi
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch "$TAG" --event push \
+                  --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$run" ] || { echo "::error::no release $TAG, and no successful Release workflow run for it"; exit 1; }
+            echo "$TAG is not published (a draft): the archives of its Release workflow run $run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --dir run-artifacts
+            find run-artifacts -type f -name 'ffaudio-*' -exec mv {} archives/ \;
+          else
+            cat download.err >&2
+            exit 1
+          fi
+          ls -la archives
+
+      # Wheels that are uploaded must cover every platform; a test build takes what the release has
+      - name: Stage the native libraries
+        run: |
+          bindings/csharp/scripts/stage-native.sh archives native \
+            ${{ (github.event_name == 'release' || inputs.publish) && '--require-all' || '' }}
+
+      - name: Build
+        run: python3 bindings/python/scripts/build_wheels.py native wheels --version "${{ steps.v.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels
+          path: wheels/*.whl
+
+  smoke:
+    name: Wheel on ${{ matrix.tag }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: manylinux_2_39_x86_64
+            runner: ubuntu-24.04
+          - tag: manylinux_2_39_aarch64
+            runner: ubuntu-24.04-arm
+          - tag: win_amd64
+            runner: windows-latest
+          - tag: macosx_10_15_x86_64
+            runner: macos-15-intel
+          - tag: macosx_11_0_arm64
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels
+          path: wheels
+
+      # As for the release archive, SDL2 is a system library on Linux
+      - name: SDL2
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-2.0-0
+
+      # Installed from the folder as pip would from PyPI (it picks the wheel by its tag), then tested from outside
+      # the source tree, so the installed package is the one imported
+      - name: Smoke test
+        shell: bash
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          if ! ls wheels/*-${{ matrix.tag }}.whl > /dev/null 2>&1; then
+            echo "::notice::No ${{ matrix.tag }} wheel: the release has no archive for it"
+            exit 0
+          fi
+          python -m venv "$RUNNER_TEMP/venv"
+          py="$RUNNER_TEMP/venv/bin/python"
+          [ -x "$py" ] || py="$RUNNER_TEMP/venv/Scripts/python.exe"
+          "$py" -m pip install --pre --no-index --find-links wheels ffaudio   # test builds are .dev versions
+          cd "$RUNNER_TEMP"
+          "$py" "$GITHUB_WORKSPACE/bindings/python/tests/wheel_smoke.py"
+
+  publish:
+    name: Upload to PyPI
+    needs: [ build, smoke ]
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write   # trusted publishing: GitHub's OIDC token is exchanged for a short-lived PyPI token
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

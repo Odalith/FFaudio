@@ -558,7 +558,8 @@ FFAudio.Play("/music/song.flac");
 await foreach (var e in FFAudio.ReadEventsAsync(token))
     if (e is TrackEndedEvent { Error: not ResultCode.Ok } failed) Console.WriteLine("could not play: " + failed.Message);
 ```
-`bindings/python` has bindings for every public header (ctypes, nothing to compile; [its README](bindings/python/README.md)):
+`bindings/python` has bindings for every public header (ctypes, nothing to compile; [its README](bindings/python/README.md)),
+on PyPI from 4.2 with the libraries inside: `pip install ffaudio`.
 ```python
 import ffaudio
 ffaudio.init("My Player")
@@ -808,6 +809,6 @@ how the event-order bug above was found.
 - [ ] Test Android and iOS
 - [x] C# bindings for this API (`bindings/csharp`, replacing the separate FFAudioSharp project)
 - [x] A NuGet package that bundles the native libraries (`Odalith.FFAudioSharp`, from 4.1.0)
-- [ ] Python bindings on PyPI (`pip install ffaudio`), published with each release
+- [x] Python bindings on PyPI (`pip install ffaudio`), published with each release (4.2)
 
 Note: this project is not affiliated with FFmpeg, FFplay, or their authors.
