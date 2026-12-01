@@ -2,6 +2,12 @@
 
 ## 4.2.0 (unreleased)
 
+### Fixed
+- `au_play_options_set_replaygain()` with values that are all NaN (`AU_REPLAYGAIN_NONE`) switched the ReplayGain cache
+  and the file's tags off for that track, as an override without values; the readme's cue sheet example passed a
+  track's gains like that, so cue tracks without `REM REPLAYGAIN_*` lines played without any gain. All-NaN values now
+  count as no override (as `NULL`); partly known values are used as given, as before.
+
 ### Development
 - The pinned test fixtures are downloaded up to three times (both Windows CI legs once got an HTTP error from
   GitHub at the same moment), with the hash checked afterwards and the HTTP error in the message.

@@ -260,6 +260,8 @@ extern "C" {
     FFAUDIO_API int au_play_options_set_fade_in(AuPlayOptions *options, const AuFade *fade);
 
     // ReplayGain values from your own library database (copied). NULL = the ReplayGain cache, then the file's tags.
+    // Values that are all NaN (AU_REPLAYGAIN_NONE, a cue track or playlist entry without gains) count as NULL since
+    // 4.2; before, they switched the cache and the tags off for the track. Partly known values are used as given.
     FFAUDIO_API int au_play_options_set_replaygain(AuPlayOptions *options, const AuReplayGain *replaygain);
 
     // Network streams only: extra HTTP request headers, one "Name: value" per line, e.g.

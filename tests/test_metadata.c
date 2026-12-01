@@ -204,6 +204,31 @@ static void test_probe_untagged_and_bad(void) {
     au_media_info_release(NULL);
 }
 
+// An override with no values is no override: the file's tags still count (before 4.2 they were switched off)
+static void test_replaygain_none_override(void) {
+    REQUIRE(tc_init_player(0) == 0);
+    const AuReplayGainSettings rg = { .mode = AU_REPLAYGAIN_TRACK };
+    CHECK(au_set_replaygain(&rg) == AU_OK);
+    AuPlayOptions *o = au_play_options_create();
+    REQUIRE(o != NULL);
+    const AuReplayGain none = AU_REPLAYGAIN_NONE;
+    CHECK(au_play_options_set_replaygain(o, &none) == AU_OK);
+    int32_t h = au_play(fx("rg_long.flac"), o);
+    CHECK(TC_WAIT_FIELD(opened, 1, 5000));
+    tc_sleep_ms(100);
+    double gain = 99;
+    CHECK(au_track_gain_db(h, &gain) == AU_OK && fabs(gain + 6.0) < 0.01);   // the tag's -6 dB
+
+    const AuReplayGain own = { -3.0f, NAN, NAN, NAN, false };                  // partly known: used as given
+    CHECK(au_play_options_set_replaygain(o, &own) == AU_OK);
+    h = au_play(fx("rg_long.flac"), o);
+    CHECK(TC_WAIT_FIELD(opened, 2, 5000));
+    tc_sleep_ms(100);
+    CHECK(au_track_gain_db(h, &gain) == AU_OK && fabs(gain + 3.0) < 0.01);
+    au_play_options_free(o);
+    au_shutdown();
+}
+
 static void test_track_info_while_playing(void) {
     REQUIRE(tc_init_player(0) == 0);
     CHECK(au_track_info(0) == NULL); // nothing playing
@@ -355,6 +380,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_legacy_tag_encoding);
     RUN_TEST(test_pictures);
     RUN_TEST(test_track_info_while_playing);
+    RUN_TEST(test_replaygain_none_override);
     RUN_TEST(test_ffmpeg_log_routed);
     RUN_TEST(test_ffmpeg_log_during_shutdown);
     RUN_TEST(test_non_audio_opens_no_decoder);

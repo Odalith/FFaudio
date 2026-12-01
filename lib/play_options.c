@@ -64,8 +64,12 @@ int au_play_options_set_fade_in(AuPlayOptions *o, const AuFade *fade) {
 
 int au_play_options_set_replaygain(AuPlayOptions *o, const AuReplayGain *rg) {
     if (!o) return AU_ERR_INVALID_ARGUMENT;
-    o->has_replaygain = rg != NULL;
-    if (rg) o->replaygain = *rg;
+    // No values at all is no override (since 4.2): the cache and the tags still count, as for NULL. Before, a cue
+    // track or playlist entry without gains passed on as AU_REPLAYGAIN_NONE switched both off for its track.
+    const bool none = rg && isnan(rg->track_gain_db) && isnan(rg->track_peak) && isnan(rg->album_gain_db) &&
+                      isnan(rg->album_peak);
+    o->has_replaygain = rg != NULL && !none;
+    o->replaygain = o->has_replaygain ? *rg : AU_REPLAYGAIN_NONE;
     return AU_OK;
 }
 
