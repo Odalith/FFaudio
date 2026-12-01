@@ -112,6 +112,17 @@ class WithoutPlayer(unittest.TestCase):
         self.assertGreater(t.start_seconds, 0)
         self.assertEqual(t.play_options().start_seconds, t.start_seconds)
 
+    def test_lyrics(self):
+        l = ffaudio.lyrics_parse("[ti:x]\n[00:02.00]Two\n[00:01.00][00:03.50]Echo <00:01.20>here\n")
+        self.assertTrue(l.synced)
+        self.assertEqual([(x.time, x.text) for x in l.lines], [(1.0, "Echo here"), (2.0, "Two"), (3.5, "Echo here")])
+        self.assertEqual(l.line_at(2.5), 1)
+        self.assertEqual(l.line_at(0.5), -1)
+        self.assertEqual(l.source, ffaudio.LyricsSource.TEXT)
+        plain = ffaudio.lyrics_parse("one\ntwo\n")
+        self.assertFalse(plain.synced)
+        self.assertEqual(plain.text, "one\ntwo")
+
     @needs_fixtures
     def test_decoder_and_waveform(self):
         with ffaudio.Decoder(fx("counter_48k.wav"), ffaudio.DecodeOptions(start_seconds=1, length_seconds=1)) as d:

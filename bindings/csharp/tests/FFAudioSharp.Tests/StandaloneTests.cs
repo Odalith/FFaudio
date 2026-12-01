@@ -112,6 +112,27 @@ public class StandaloneTests
         Assert.Equal(ResultCode.NothingToDo, Assert.Throws<FFAudioException>(() => CueSheet.Read(Fixtures.Path("s44_stereo.flac"))).Code);
     }
 
+    [Fact]
+    public void Lyrics_are_parsed_in_time_order()
+    {
+        var l = Lyrics.Parse("[ar:x]\n[00:02.00]Two\n[00:01.00][00:03.50]Echo <00:01.20>here\n");
+        Assert.True(l.Synced);
+        Assert.Equal(3, l.Lines.Count);
+        Assert.Equal(new LyricsLine(1.0, "Echo here"), l.Lines[0]);
+        Assert.Equal(1, l.LineAt(2.5));
+        Assert.Equal(-1, l.LineAt(0.5));
+        Assert.Equal(LyricsSource.Text, l.Source);
+        var plain = Lyrics.Parse("one\ntwo\n");
+        Assert.False(plain.Synced);
+        Assert.Equal("one\ntwo", plain.Text);
+    }
+
+    [SkippableFact]
+    public void Lyrics_of_a_file_without_any_are_null()
+    {
+        Assert.Null(Lyrics.Read(Fixtures.Path("s44_stereo.flac")));
+    }
+
     [SkippableFact]
     public void Decoder_reads_ranges_exactly_and_waveforms_are_made()
     {

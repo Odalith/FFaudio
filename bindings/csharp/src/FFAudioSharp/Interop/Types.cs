@@ -216,3 +216,19 @@ internal unsafe struct AuWaveform
     public float* min, max;
     public float* rms;
 }
+
+internal unsafe struct AuLyricsLine
+{
+    public double time;
+    public byte* text;
+}
+
+internal unsafe struct AuLyrics
+{
+    public byte synced;
+    public int count;
+    public AuLyricsLine** lines;
+    public byte* text;
+    public byte* language;
+    public int source;
+}

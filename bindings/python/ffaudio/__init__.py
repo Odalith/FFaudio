@@ -1225,6 +1225,69 @@ def cue_read(path_or_url: str) -> CueSheet:
 
 
 #+-----------------------------------------------------+
+#| Lyrics                                              |
+#+-----------------------------------------------------+
+
+class LyricsSource(enum.IntEnum):
+    LRC_FILE = 0
+    TAG = 1
+    TEXT = 2
+
+
+@dataclass(frozen=True)
+class LyricsLine:
+    time: float     # seconds from the start of the file; -1 in lyrics without times
+    text: str
+
+
+@dataclass(frozen=True)
+class Lyrics:
+    synced: bool
+    lines: tuple
+    text: str
+    language: str   # ISO 639-2 from the tag, "" when unknown
+    source: LyricsSource
+
+    def line_at(self, seconds: float) -> int:
+        """Index of the line sung at `seconds` (the last one at or before it); -1 before the first or unsynced."""
+        import bisect
+        if not self.synced:
+            return -1
+        return bisect.bisect_right([ln.time for ln in self.lines], seconds) - 1
+
+
+def _lyrics(p) -> Lyrics:
+    try:
+        v = p.contents
+        lines = tuple(LyricsLine(v.lines[i].contents.time, _dec(v.lines[i].contents.text) or "")
+                      for i in range(v.count))
+        return Lyrics(v.synced, lines, _dec(v.text) or "", _dec(v.language) or "", LyricsSource(v.source))
+    finally:
+        _lib.au_lyrics_release(p)
+
+
+def lyrics_read(path_or_url: str) -> Optional[Lyrics]:
+    """A file's lyrics: a .lrc file next to it, else its tags. None when it has none."""
+    err = ctypes.c_int(0)
+    p = _lib.au_lyrics_read(_enc(path_or_url), ctypes.byref(err))
+    if not p:
+        if err.value == Result.ERR_NOTHING_TO_DO:
+            return None
+        raise Error(err.value or Result.ERR_FILE, path_or_url)
+    return _lyrics(p)
+
+
+def lyrics_parse(text: str) -> Lyrics:
+    """LRC or plain lyrics text."""
+    data = _enc(text)
+    err = ctypes.c_int(0)
+    p = _lib.au_lyrics_parse(data, len(data), ctypes.byref(err))
+    if not p:
+        raise Error(err.value or Result.ERR_INVALID_ARGUMENT)
+    return _lyrics(p)
+
+
+#+-----------------------------------------------------+
 #| Decoder and waveform                                |
 #+-----------------------------------------------------+
 

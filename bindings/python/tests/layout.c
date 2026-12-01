@@ -259,5 +259,15 @@ int main(void) {
     F(AuWaveform, min);
     F(AuWaveform, max);
     F(AuWaveform, rms);
+    S(AuLyricsLine);
+    F(AuLyricsLine, time);
+    F(AuLyricsLine, text);
+    S(AuLyrics);
+    F(AuLyrics, synced);
+    F(AuLyrics, count);
+    F(AuLyrics, lines);
+    F(AuLyrics, text);
+    F(AuLyrics, language);
+    F(AuLyrics, source);
     return 0;
 }

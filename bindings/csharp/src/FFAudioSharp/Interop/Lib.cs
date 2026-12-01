@@ -83,6 +83,10 @@ internal static unsafe partial class Lib
     [LibraryImport(Name)] public static partial void au_media_info_release(AuMediaInfo* info);
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial byte* au_media_tag(AuMediaInfo* info, string key);
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuPicture* au_media_picture(string path, int type, int* out_error);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuLyrics* au_lyrics_read(string path_or_url, int* out_error);
+    [LibraryImport(Name)] public static partial AuLyrics* au_lyrics_parse(byte* text, nuint length, int* out_error);
+    [LibraryImport(Name)] public static partial int au_lyrics_line_at(AuLyrics* lyrics, double seconds);
+    [LibraryImport(Name)] public static partial void au_lyrics_release(AuLyrics* lyrics);
     [LibraryImport(Name)] public static partial void au_picture_release(AuPicture* picture);
 
     [LibraryImport(Name)] public static partial void au_get_status(AuStatus* @out);

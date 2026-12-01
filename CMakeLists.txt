@@ -94,6 +94,7 @@ add_library(ffaudio SHARED
         lib/picture.c
         lib/decoder.c
         lib/waveform.c
+        lib/lyrics.c
         lib/numbers.c
         lib/events.c
         lib/events.h
@@ -226,8 +227,8 @@ if(FFAUDIO_BUILD_TESTS)
     # restores local generation with make_fixtures.sh (the nightly golden-render job uses it: the reference and
     # current renders must both use the runner's FFmpeg).
     set(FFAUDIO_FIXTURES_MODE "fetch" CACHE STRING "fetch: download the pinned fixture archive; generate: run make_fixtures.sh")
-    set(FFAUDIO_FIXTURES_VERSION "v1")
-    set(FFAUDIO_FIXTURES_SHA256 "a7384b75a57888072f2fe54e47dba22bc1c2c6c32377abd6dcf786385a63ec74")
+    set(FFAUDIO_FIXTURES_VERSION "v2")
+    set(FFAUDIO_FIXTURES_SHA256 "fb2d9f2bf9b5f296e5b7c8d3717ac2e51802893adf699fe2af009786a13484c1")
     set(FFAUDIO_FIXTURES_URL "https://github.com/Odalith/FFaudio/releases/download/fixtures-${FFAUDIO_FIXTURES_VERSION}/ffaudio-fixtures-${FFAUDIO_FIXTURES_VERSION}.tar.xz")
     if(NOT FFAUDIO_FIXTURES_MODE STREQUAL "fetch" AND NOT FFAUDIO_FIXTURES_MODE STREQUAL "generate")
         message(FATAL_ERROR "ffaudio: FFAUDIO_FIXTURES_MODE must be fetch or generate")
@@ -253,7 +254,11 @@ if(FFAUDIO_BUILD_TESTS)
             set(FFAUDIO_FIXTURE_COMMAND ${CMAKE_COMMAND} -DFIXTURE_DIR=${FIXTURE_DIR}
                     -DFIXTURES_URL=${FFAUDIO_FIXTURES_URL} -DFIXTURES_SHA256=${FFAUDIO_FIXTURES_SHA256}
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fetch_fixtures.cmake)
-            set(FFAUDIO_FIXTURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fetch_fixtures.cmake)
+            # The pinned version as a file that only changes with it: a new archive is fetched into existing trees too
+            file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/fixtures.version
+                 CONTENT "${FFAUDIO_FIXTURES_VERSION} ${FFAUDIO_FIXTURES_SHA256}\n")
+            set(FFAUDIO_FIXTURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fetch_fixtures.cmake
+                    ${CMAKE_BINARY_DIR}/fixtures.version)
             set(FFAUDIO_FIXTURE_COMMENT "Fetching audio fixtures")
         else()
             set(FFAUDIO_FIXTURE_COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/make_fixtures.sh ${FIXTURE_DIR})
@@ -281,7 +286,7 @@ if(FFAUDIO_BUILD_TESTS)
             # ~/Library/Application Support/ffaudio
             string(APPEND FFAUDIO_TEST_DATA_ENV ";HOME=${CMAKE_BINARY_DIR}/home")
         endif()
-        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder)
+        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder test_lyrics)
             ffaudio_test_exe(${t} tests/${t}.c)
             add_test(NAME ${t} COMMAND ${t} ${FIXTURE_DIR})
             if((t STREQUAL "test_network" OR t STREQUAL "test_decoder") AND WIN32)

@@ -268,6 +268,15 @@ class AuCueSheet(Structure):
                 ("performer", c_char_p), ("genre", c_char_p), ("date", c_char_p)]
 
 
+class AuLyricsLine(Structure):
+    _fields_ = [("time", c_double), ("text", c_char_p)]
+
+
+class AuLyrics(Structure):
+    _fields_ = [("synced", c_bool), ("count", c_int), ("lines", POINTER(POINTER(AuLyricsLine))), ("text", c_char_p),
+                ("language", c_char_p), ("source", c_int)]
+
+
 AuWaveformProgressFn = CFUNCTYPE(c_bool, c_double, c_void_p)
 
 
@@ -280,7 +289,7 @@ class AuWaveform(Structure):
 STRUCTS = [AuEvent, AuFade, AuCrossfade, AuReplayGain, AuReplayGainSettings, AuNetworkSettings, AuTag, AuMediaInfo,
            AuPicture, AuStatus, AuEqualizer, AuPeqBand, AuParametricEq, AuStereo, AuLimiter, AuCompressor, AuDeclick,
            AuDeclip, AuCrossfeed, AuLoudness, AuLoudnessOptions, AuGainScanSettings, AuLevels, AuPlaylistEntry,
-           AuPlaylistFile, AuCueTrack, AuCueSheet, AuWaveform]
+           AuPlaylistFile, AuCueTrack, AuCueSheet, AuWaveform, AuLyricsLine, AuLyrics]
 
 
 #+-----------------------------------------------------+
@@ -395,6 +404,10 @@ _FUNCTIONS = {
     "au_gain_scan_cancel": (None, []),
     "au_gain_scan_pending": (c_int, []),
     "au_gain_scan_stop": (c_int, []),
+    "au_lyrics_read": (_p(AuLyrics), [c_char_p, _p(c_int)]),
+    "au_lyrics_parse": (_p(AuLyrics), [c_char_p, c_size_t, _p(c_int)]),
+    "au_lyrics_line_at": (c_int, [_p(AuLyrics), c_double]),
+    "au_lyrics_release": (None, [_p(AuLyrics)]),
     # ffaudio_meters.h
     "au_get_levels": (c_int, [c_double, _p(AuLevels)]),
     "au_spectrum_create": (_opaque, [c_int]),

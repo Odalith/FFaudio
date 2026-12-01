@@ -74,6 +74,10 @@ au_loudness_merge
 au_loudness_meter_free
 au_loudness_result
 au_loudness_to_replaygain
+au_lyrics_line_at
+au_lyrics_parse
+au_lyrics_read
+au_lyrics_release
 au_media_info_release
 au_media_picture
 au_media_tag

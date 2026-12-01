@@ -11,6 +11,9 @@
 - Waveform data: `au_waveform_analyze()` gives the lowest and highest sample and the RMS level of equal slices of a
   file (all channels together, or the mono mix), for seek bars and overviews; with the decoder's options (a range for
   a cue track), progress and cancelling.
+- Lyrics: `au_lyrics_read()` reads a `.lrc` file next to a file, or its lyrics tags (ID3 USLT, Vorbis comments, MP4,
+  APEv2, Matroska), synced (LRC times, `[offset:]`, word times taken out) or plain; `au_lyrics_parse()` for text in
+  memory, `au_lyrics_line_at()` for the line sung at a position.
 
 ### Fixed
 - `au_play_options_set_replaygain()` with values that are all NaN (`AU_REPLAYGAIN_NONE`) switched the ReplayGain cache
@@ -19,6 +22,7 @@
   count as no override (as `NULL`); partly known values are used as given, as before.
 
 ### Development
+- Test fixtures `fixtures-v2` (lyrics tags); a build tree fetches the archive again when the pinned version changes.
 - The pinned test fixtures are downloaded up to three times (both Windows CI legs once got an HTTP error from
   GitHub at the same moment), with the hash checked afterwards and the HTTP error in the message.
 
