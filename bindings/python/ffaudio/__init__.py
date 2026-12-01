@@ -1224,6 +1224,149 @@ def cue_read(path_or_url: str) -> CueSheet:
     return _cue(p)
 
 
+#+-----------------------------------------------------+
+#| Decoder and waveform                                |
+#+-----------------------------------------------------+
+
+@dataclass
+class DecodeOptions:
+    """What to decode and how; 0 = the file's own channels / rate, length 0 = to the end."""
+    channels: int = 0
+    sample_rate: int = 0
+    start_seconds: float = 0.0
+    length_seconds: float = 0.0
+    filters: Optional[str] = None
+    http_headers: Optional[str] = None
+
+    def _native(self):
+        o = _lib.au_decode_options_create()
+        if not o:
+            raise Error(Result.ERR_NO_MEMORY)
+        try:
+            _check(_lib.au_decode_options_set_format(o, self.channels, self.sample_rate), "format")
+            _check(_lib.au_decode_options_set_range(o, self.start_seconds, self.length_seconds), "range")
+            if self.filters:
+                _check(_lib.au_decode_options_set_filters(o, _enc(self.filters)), f"filters {self.filters!r}")
+            if self.http_headers:
+                _check(_lib.au_decode_options_set_http_headers(o, _enc(self.http_headers)))
+        except Error:
+            _lib.au_decode_options_free(o)
+            raise
+        return o
+
+
+def _with_decode_options(options: Optional[DecodeOptions], fn):
+    o = options._native() if options is not None else None
+    try:
+        return fn(o)
+    finally:
+        if o:
+            _lib.au_decode_options_free(o)
+
+
+class Decoder:
+    """A file or URL decoded to float samples, without the player. Use it from one thread (interrupt() from any)."""
+
+    def __init__(self, path: str, options: Optional[DecodeOptions] = None):
+        err = ctypes.c_int(0)
+        self._d = _with_decode_options(options, lambda o: _lib.au_decoder_open(_enc(path), o, ctypes.byref(err)))
+        if not self._d:
+            raise Error(err.value or Result.ERR_FILE, path)
+        self.channels = _lib.au_decoder_channels(self._d)
+        self.sample_rate = _lib.au_decoder_sample_rate(self._d)
+        self._buf = None
+
+    def __del__(self):
+        self.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self) -> None:
+        if getattr(self, "_d", None):
+            _lib.au_decoder_close(self._d)
+            self._d = None
+
+    def _handle(self):
+        if not self._d:
+            raise Error(Result.ERR_INVALID_ARGUMENT, "decoder is closed")
+        return self._d
+
+    @property
+    def duration(self) -> float:
+        """Seconds in the file (or range); -1 when unknown."""
+        return _lib.au_decoder_duration(self._handle())
+
+    @property
+    def position(self) -> float:
+        return _lib.au_decoder_position(self._handle())
+
+    def read(self, frames: int = 4096) -> "array.array":
+        """Up to `frames` frames as interleaved floats (array('f'), frames x channels); empty at the end."""
+        import array
+        n_floats = frames * self.channels
+        if self._buf is None or len(self._buf) < n_floats:
+            self._buf = (ctypes.c_float * n_floats)()
+        got = _lib.au_decoder_read(self._handle(), self._buf, frames)
+        _check(got)
+        out = array.array("f")
+        out.frombytes(ctypes.string_at(self._buf, got * self.channels * 4))
+        return out
+
+    def __iter__(self):
+        while True:
+            block = self.read()
+            if not block:
+                return
+            yield block
+
+    def seek(self, seconds: float) -> None:
+        _check(_lib.au_decoder_seek(self._handle(), seconds))
+
+    def info(self) -> MediaInfo:
+        p = _lib.au_decoder_info(self._handle())
+        if not p:
+            raise Error(Result.ERR_NO_MEMORY)
+        try:
+            return _media_info(p)
+        finally:
+            _lib.au_media_info_release(p)
+
+    def interrupt(self) -> None:
+        """From any thread: the read in progress and every later one raise ERR_CANCELLED."""
+        if self._d:
+            _lib.au_decoder_interrupt(self._d)
+
+
+@dataclass(frozen=True)
+class Waveform:
+    duration: float
+    seconds_per_point: float
+    min: tuple     # per point, the lowest sample (all channels)
+    max: tuple
+    rms: tuple
+
+
+def waveform(path: str, points: int = 800, options: Optional[DecodeOptions] = None,
+             progress: Optional[Callable[[float], bool]] = None) -> Waveform:
+    """Lowest, highest and RMS level of `points` equal slices of a file. progress(fraction) -> False cancels."""
+    err = ctypes.c_int(0)
+    cb = _n.AuWaveformProgressFn(lambda f, _u: bool(progress(f))) if progress else _n.AuWaveformProgressFn()
+    p = _with_decode_options(options, lambda o: _lib.au_waveform_analyze(_enc(path), o, points, cb, None,
+                                                                          ctypes.byref(err)))
+    if not p:
+        raise Error(err.value or Result.ERR_FILE, path)
+    try:
+        w = p.contents
+        c = w.count
+        return Waveform(w.duration, w.seconds_per_point, tuple(w.min[:c]), tuple(w.max[:c]), tuple(w.rms[:c]))
+    finally:
+        _lib.au_waveform_release(p)
+
+
 __all__ = [n for n in dir() if not n.startswith("_") and n not in ("ctypes", "enum", "math", "threading", "dataclass",
                                                                   "field", "Callable", "Iterable", "Optional",
                                                                   "Sequence")]

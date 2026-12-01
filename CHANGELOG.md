@@ -2,6 +2,16 @@
 
 ## 4.2.0 (unreleased)
 
+### Added
+- A decoder helper (`ffaudio_decoder.h`): `au_decoder_open()` / `au_decoder_read()` hand a file or URL to the
+  application as interleaved float samples, in the channels and sample rate asked for (`AuDecodeOptions`), without the
+  player: for export, transcoding, feeding another audio engine or analysis. Ranges and seeks are exact to the sample,
+  as in the player; filters run after the conversion; `au_decoder_interrupt()` ends a read that waits for the network,
+  from any thread. Works without `au_init()`.
+- Waveform data: `au_waveform_analyze()` gives the lowest and highest sample and the RMS level of equal slices of a
+  file (all channels together, or the mono mix), for seek bars and overviews; with the decoder's options (a range for
+  a cue track), progress and cancelling.
+
 ### Fixed
 - `au_play_options_set_replaygain()` with values that are all NaN (`AU_REPLAYGAIN_NONE`) switched the ReplayGain cache
   and the file's tags off for that track, as an override without values; the readme's cue sheet example passed a

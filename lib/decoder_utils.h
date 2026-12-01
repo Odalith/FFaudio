@@ -30,5 +30,9 @@ int decoder_init(Decoder *d, AVCodecContext *avctx, PacketQueue *queue, DecoderG
 
 int decoder_decode_frame(Decoder *d, AVFrame *frame);
 
+// Keep `keep` samples of a frame from sample `head` on; `cut` is a spare frame for a cut at the head. False (frame
+// unreferenced) when that fails. Shared by the player's trimmer and the decoder helper.
+bool ff_cut_frame(AVFrame *frame, AVFrame *cut, int head, int keep);
+
 
 #endif //FFAUDIO_DECODER_UTILS_H

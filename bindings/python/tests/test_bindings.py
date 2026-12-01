@@ -113,6 +113,29 @@ class WithoutPlayer(unittest.TestCase):
         self.assertEqual(t.play_options().start_seconds, t.start_seconds)
 
     @needs_fixtures
+    def test_decoder_and_waveform(self):
+        with ffaudio.Decoder(fx("counter_48k.wav"), ffaudio.DecodeOptions(start_seconds=1, length_seconds=1)) as d:
+            self.assertEqual((d.channels, d.sample_rate), (2, 48000))
+            self.assertAlmostEqual(d.duration, 1.0)
+            first = d.read(4)
+            self.assertEqual(first[0], 48001 / 8388608)
+            self.assertEqual(first[1], -48001 / 8388608)
+            self.assertEqual(sum(len(b) for b in d) // 2, 48000 - 4)
+            d.seek(0.5)
+            self.assertEqual(d.read(1)[0], 72001 / 8388608)
+            self.assertEqual(d.info().codec, "pcm_f32le")
+        with self.assertRaises(ffaudio.Error) as e:
+            ffaudio.Decoder(fx("does_not_exist.flac"))
+        self.assertEqual(e.exception.code, ffaudio.Result.ERR_FILE)
+        w = ffaudio.waveform(fx("sine_1k_half.wav"), 50)
+        self.assertEqual(len(w.max), 50)
+        self.assertAlmostEqual(w.max[10], 0.5, places=3)
+        calls = []
+        with self.assertRaises(ffaudio.Error) as e:
+            ffaudio.waveform(fx("long_6s.flac"), 50, progress=lambda f: calls.append(f) or len(calls) < 2)
+        self.assertEqual(e.exception.code, ffaudio.Result.ERR_CANCELLED)
+
+    @needs_fixtures
     def test_loudness(self):
         l = ffaudio.loudness_analyze(fx("s44_stereo.flac"))
         self.assertFalse(l.silent)

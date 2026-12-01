@@ -268,11 +268,19 @@ class AuCueSheet(Structure):
                 ("performer", c_char_p), ("genre", c_char_p), ("date", c_char_p)]
 
 
+AuWaveformProgressFn = CFUNCTYPE(c_bool, c_double, c_void_p)
+
+
+class AuWaveform(Structure):
+    _fields_ = [("count", c_int), ("seconds_per_point", c_double), ("duration", c_double), ("min", POINTER(c_float)),
+                ("max", POINTER(c_float)), ("rms", POINTER(c_float))]
+
+
 # Every struct, for the layout test
 STRUCTS = [AuEvent, AuFade, AuCrossfade, AuReplayGain, AuReplayGainSettings, AuNetworkSettings, AuTag, AuMediaInfo,
            AuPicture, AuStatus, AuEqualizer, AuPeqBand, AuParametricEq, AuStereo, AuLimiter, AuCompressor, AuDeclick,
            AuDeclip, AuCrossfeed, AuLoudness, AuLoudnessOptions, AuGainScanSettings, AuLevels, AuPlaylistEntry,
-           AuPlaylistFile, AuCueTrack, AuCueSheet]
+           AuPlaylistFile, AuCueTrack, AuCueSheet, AuWaveform]
 
 
 #+-----------------------------------------------------+
@@ -400,6 +408,25 @@ _FUNCTIONS = {
     "au_cue_read": (_p(AuCueSheet), [c_char_p, _p(c_int)]),
     "au_cue_parse": (_p(AuCueSheet), [c_char_p, c_size_t, c_char_p, _p(c_int)]),
     "au_cue_release": (None, [_p(AuCueSheet)]),
+    # ffaudio_decoder.h
+    "au_decode_options_create": (_opaque, []),
+    "au_decode_options_free": (None, [_opaque]),
+    "au_decode_options_set_format": (c_int, [_opaque, c_int, c_int]),
+    "au_decode_options_set_range": (c_int, [_opaque, c_double, c_double]),
+    "au_decode_options_set_filters": (c_int, [_opaque, c_char_p]),
+    "au_decode_options_set_http_headers": (c_int, [_opaque, c_char_p]),
+    "au_decoder_open": (_opaque, [c_char_p, _opaque, _p(c_int)]),
+    "au_decoder_read": (c_int, [_opaque, _p(c_float), c_int]),
+    "au_decoder_seek": (c_int, [_opaque, c_double]),
+    "au_decoder_channels": (c_int, [_opaque]),
+    "au_decoder_sample_rate": (c_int, [_opaque]),
+    "au_decoder_duration": (c_double, [_opaque]),
+    "au_decoder_position": (c_double, [_opaque]),
+    "au_decoder_info": (_p(AuMediaInfo), [_opaque]),
+    "au_decoder_interrupt": (None, [_opaque]),
+    "au_decoder_close": (None, [_opaque]),
+    "au_waveform_analyze": (_p(AuWaveform), [c_char_p, _opaque, c_int, AuWaveformProgressFn, c_void_p, _p(c_int)]),
+    "au_waveform_release": (None, [_p(AuWaveform)]),
 }
 
 for _name, (_res, _args) in _FUNCTIONS.items():

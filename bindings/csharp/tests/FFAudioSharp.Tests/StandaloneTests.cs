@@ -113,6 +113,40 @@ public class StandaloneTests
     }
 
     [SkippableFact]
+    public void Decoder_reads_ranges_exactly_and_waveforms_are_made()
+    {
+        using (var d = new Decoder(Fixtures.Path("counter_48k.flac"), new DecodeOptions { StartSeconds = 1, LengthSeconds = 1 }))
+        {
+            Assert.Equal(2, d.Channels);
+            Assert.Equal(48000, d.SampleRate);
+            Assert.Equal(1.0, d.Duration, 6);
+            var buf = new float[2 * 1024];
+            var frames = 0;
+            int n;
+            var first = true;
+            while ((n = d.Read(buf)) > 0)
+            {
+                if (first) { Assert.Equal(48001 / 8388608f, buf[0]); Assert.Equal(-48001 / 8388608f, buf[1]); first = false; }
+                frames += n;
+            }
+            Assert.Equal(48000, frames);
+            d.Seek(0.5);
+            Assert.True(d.Read(buf) > 0);
+            Assert.Equal(72001 / 8388608f, buf[0]);
+            Assert.Equal("flac", d.Info().Codec);
+        }
+        Assert.Equal(ResultCode.File, Assert.Throws<FFAudioException>(() => new Decoder(Fixtures.Path("does_not_exist.flac"))).Code);
+
+        var w = Waveform.Analyze(Fixtures.Path("sine_1k_half.wav"), 50);
+        Assert.Equal(50, w.Max.Length);
+        Assert.Equal(0.5, w.Max[10], 3);
+        Assert.Equal(-0.5, w.Min[10], 3);
+        var calls = 0;
+        Assert.Equal(ResultCode.Cancelled, Assert.Throws<FFAudioException>(() =>
+            Waveform.Analyze(Fixtures.Path("long_6s.flac"), 50, progress: _ => ++calls < 2)).Code);
+    }
+
+    [SkippableFact]
     public void Loudness_is_measured_and_albums_merge()
     {
         var l = Loudness.Analyze(Fixtures.Path("s44_stereo.flac"));

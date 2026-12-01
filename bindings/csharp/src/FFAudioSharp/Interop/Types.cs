@@ -207,3 +207,12 @@ internal unsafe struct AuCueSheet
     public AuCueTrack** tracks;
     public byte* title, performer, genre, date;
 }
+
+internal unsafe struct AuWaveform
+{
+    public int count;
+    public double seconds_per_point;
+    public double duration;
+    public float* min, max;
+    public float* rms;
+}

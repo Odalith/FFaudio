@@ -1472,30 +1472,6 @@ static void run_filter_commands(TrackState *t) {
 
 static void trim_reached(TrackState *t);
 
-// Keep `keep` samples of a frame from sample `head` on; `cut` is a spare frame for a cut at the head. False (frame
-// unreferenced) when that fails.
-static bool cut_frame(AVFrame *frame, AVFrame *cut, const int head, const int keep) {
-    if (head <= 0) {
-        frame->nb_samples = keep;
-        return true;
-    }
-    av_frame_unref(cut);
-    cut->format = frame->format;
-    cut->sample_rate = frame->sample_rate;
-    cut->nb_samples = keep;
-    if (av_channel_layout_copy(&cut->ch_layout, &frame->ch_layout) < 0 || av_frame_get_buffer(cut, 0) < 0 ||
-        av_frame_copy_props(cut, frame) < 0) {
-        av_frame_unref(cut);
-        av_frame_unref(frame);
-        return false;
-    }
-    av_samples_copy(cut->extended_data, frame->extended_data, 0, head, keep, frame->ch_layout.nb_channels,
-                    frame->format);
-    av_frame_unref(frame);
-    av_frame_move_ref(frame, cut);
-    return true;
-}
-
 static int64_t align_down(const int64_t v, const int64_t step) {
     if (step <= 1) return v;
     const int64_t r = v % step;
@@ -1566,7 +1542,7 @@ static bool trim_frame(TrackState *t, AVFrame *frame, AVFrame *cut, const int se
         av_frame_unref(frame);
         return false;
     }
-    if (!cut_frame(frame, cut, (int)(lo - s0), (int)(hi - lo))) return false;
+    if (!ff_cut_frame(frame, cut, (int)(lo - s0), (int)(hi - lo))) return false;
     frame->pts = lo + t->pts_offset_samples;
     if (tr->margin == 0) trim_reached(t);
     return true;
@@ -1600,7 +1576,7 @@ static bool trim_output(TrackState *t, AVFrame *frame, AVFrame *cut, const AVRat
         av_frame_unref(frame);
         return false;
     }
-    if (!cut_frame(frame, cut, (int)(lo - o0), (int)(hi - lo))) return false;
+    if (!ff_cut_frame(frame, cut, (int)(lo - o0), (int)(hi - lo))) return false;
     frame->pts = av_rescale_q(lo + off, out_tb, tb);
     trim_reached(t);
     return true;

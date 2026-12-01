@@ -164,4 +164,27 @@ internal static unsafe partial class Lib
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuCueSheet* au_cue_read(string path_or_url, int* out_error);
     [LibraryImport(Name)] public static partial AuCueSheet* au_cue_parse(byte* text, nuint length, byte* @base, int* out_error);
     [LibraryImport(Name)] public static partial void au_cue_release(AuCueSheet* sheet);
+
+    //+-----------------------------------------------------+
+    //| ffaudio_decoder.h                                   |
+    //+-----------------------------------------------------+
+
+    [LibraryImport(Name)] public static partial nint au_decode_options_create();
+    [LibraryImport(Name)] public static partial void au_decode_options_free(nint options);
+    [LibraryImport(Name)] public static partial int au_decode_options_set_format(nint options, int channels, int sample_rate);
+    [LibraryImport(Name)] public static partial int au_decode_options_set_range(nint options, double start_seconds, double length_seconds);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_decode_options_set_filters(nint options, string? filters);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_decode_options_set_http_headers(nint options, string? headers);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial nint au_decoder_open(string path, nint options, int* out_error);
+    [LibraryImport(Name)] public static partial int au_decoder_read(nint decoder, float* @out, int frames);
+    [LibraryImport(Name)] public static partial int au_decoder_seek(nint decoder, double seconds);
+    [LibraryImport(Name)] public static partial int au_decoder_channels(nint decoder);
+    [LibraryImport(Name)] public static partial int au_decoder_sample_rate(nint decoder);
+    [LibraryImport(Name)] public static partial double au_decoder_duration(nint decoder);
+    [LibraryImport(Name)] public static partial double au_decoder_position(nint decoder);
+    [LibraryImport(Name)] public static partial AuMediaInfo* au_decoder_info(nint decoder);
+    [LibraryImport(Name)] public static partial void au_decoder_interrupt(nint decoder);
+    [LibraryImport(Name)] public static partial void au_decoder_close(nint decoder);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuWaveform* au_waveform_analyze(string path, nint options, int points, void* progress, void* user, int* out_error);
+    [LibraryImport(Name)] public static partial void au_waveform_release(AuWaveform* waveform);
 }

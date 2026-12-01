@@ -51,6 +51,11 @@ void free_filter_chain(FilterChain *c);
 int build_speed_graph(FilterChain *out, int rate, const AVChannelLayout *layout, double speed, bool keep_pitch,
                       bool use_soxr, int nb_threads);
 
+// The decoder helper's graph (lib/decoder.c): abuffer (src_args) -> aresample to float at out_rate / out_layout (the
+// standard matrix at full level) -> [filters] -> aformat -> abuffersink
+int build_decode_graph(FilterChain *out, const char *src_args, const char *filters, bool use_soxr, int out_rate,
+                       const AVChannelLayout *out_layout);
+
 // Checks that custom downmix filters accept a 7.1 input and link to a stereo output (>= 0 on success)
 int validate_downmix_filters(const char *filters);
 // Checks that custom upmix filters accept a stereo input and link to a 5.1 output (>= 0 on success)

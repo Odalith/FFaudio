@@ -69,7 +69,8 @@ set(FFAUDIO_PUBLIC_HEADERS
         lib/ffaudio_filters.h
         lib/ffaudio_loudness.h
         lib/ffaudio_playlist.h
-        lib/ffaudio_meters.h)
+        lib/ffaudio_meters.h
+        lib/ffaudio_decoder.h)
 
 # Shared only (static builds were dropped in 4.0): one copy of the player's process-wide state, and FFmpeg and SDL
 # come along as the library's own dependencies
@@ -91,6 +92,8 @@ add_library(ffaudio SHARED
         lib/cue.c
         lib/meters.c
         lib/picture.c
+        lib/decoder.c
+        lib/waveform.c
         lib/numbers.c
         lib/events.c
         lib/events.h
@@ -278,10 +281,10 @@ if(FFAUDIO_BUILD_TESTS)
             # ~/Library/Application Support/ffaudio
             string(APPEND FFAUDIO_TEST_DATA_ENV ";HOME=${CMAKE_BINARY_DIR}/home")
         endif()
-        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue)
+        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder)
             ffaudio_test_exe(${t} tests/${t}.c)
             add_test(NAME ${t} COMMAND ${t} ${FIXTURE_DIR})
-            if(t STREQUAL "test_network" AND WIN32)
+            if((t STREQUAL "test_network" OR t STREQUAL "test_decoder") AND WIN32)
                 target_link_libraries(${t} PRIVATE ws2_32)   # the test's HTTP server
             endif()
             if(t STREQUAL "test_metadata")

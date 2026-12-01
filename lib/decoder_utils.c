@@ -98,3 +98,27 @@ int decoder_decode_frame(Decoder *d, AVFrame *frame) {
         }
     }
 }
+
+// Keep `keep` samples of a frame from sample `head` on; `cut` is a spare frame for a cut at the head. False (frame
+// unreferenced) when that fails.
+bool ff_cut_frame(AVFrame *frame, AVFrame *cut, const int head, const int keep) {
+    if (head <= 0) {
+        frame->nb_samples = keep;
+        return true;
+    }
+    av_frame_unref(cut);
+    cut->format = frame->format;
+    cut->sample_rate = frame->sample_rate;
+    cut->nb_samples = keep;
+    if (av_channel_layout_copy(&cut->ch_layout, &frame->ch_layout) < 0 || av_frame_get_buffer(cut, 0) < 0 ||
+        av_frame_copy_props(cut, frame) < 0) {
+        av_frame_unref(cut);
+        av_frame_unref(frame);
+        return false;
+    }
+    av_samples_copy(cut->extended_data, frame->extended_data, 0, head, keep, frame->ch_layout.nb_channels,
+                    frame->format);
+    av_frame_unref(frame);
+    av_frame_move_ref(frame, cut);
+    return true;
+}

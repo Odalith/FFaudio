@@ -22,6 +22,7 @@ TEMPLATE = """/*
 #include "ffaudio_loudness.h"
 #include "ffaudio_meters.h"
 #include "ffaudio_playlist.h"
+#include "ffaudio_decoder.h"
 
 #define S(type) printf("%s %zu\\n", #type, sizeof(type))
 #define F(type, field) printf("%s.%s %zu\\n", #type, #field, offsetof(type, field))

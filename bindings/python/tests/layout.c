@@ -10,6 +10,7 @@
 #include "ffaudio_loudness.h"
 #include "ffaudio_meters.h"
 #include "ffaudio_playlist.h"
+#include "ffaudio_decoder.h"
 
 #define S(type) printf("%s %zu\n", #type, sizeof(type))
 #define F(type, field) printf("%s.%s %zu\n", #type, #field, offsetof(type, field))
@@ -251,5 +252,12 @@ int main(void) {
     F(AuCueSheet, performer);
     F(AuCueSheet, genre);
     F(AuCueSheet, date);
+    S(AuWaveform);
+    F(AuWaveform, count);
+    F(AuWaveform, seconds_per_point);
+    F(AuWaveform, duration);
+    F(AuWaveform, min);
+    F(AuWaveform, max);
+    F(AuWaveform, rms);
     return 0;
 }
