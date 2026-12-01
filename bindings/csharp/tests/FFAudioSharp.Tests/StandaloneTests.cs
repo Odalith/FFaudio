@@ -113,6 +113,36 @@ public class StandaloneTests
     }
 
     [Fact]
+    public void Playlists_sort_and_the_queue_plays_up_next_first()
+    {
+        using var pl = new Playlist();
+        var ids = new List<long>();
+        for (var i = 10; i >= 1; i--) ids.Add(pl.Add($"/m/{i}.flac", title: $"Track {i}", userKey: $"k{20 - i}"));
+        Assert.Equal(10, pl.Count);
+        pl.Sort(PlaylistSort.Title);
+        Assert.Equal(new[] { "Track 1", "Track 2", "Track 3" }, pl.Entries.Take(3).Select(e => e.Title));
+        pl.SortBy(e => e.UserKey);
+        Assert.Equal("k10", pl[0].UserKey);
+        using (var copy = pl.Copy()) Assert.Equal(pl.Entries.Select(e => e.Id), copy.Entries.Select(e => e.Id));
+
+        using var q = new PlayQueue();
+        q.SetShuffleSeed(7);
+        q.SetPlaylist(pl, pl[0].Id);
+        Assert.Equal(pl[0].Id, q.Current!.Id);
+        var pick = q.UpNext.Add("/m/pick.flac");
+        Assert.Equal(pick, q.PeekNext()!.Id);
+        Assert.Equal(pick, q.Next()!.Id);
+        Assert.Equal(pl[1].Id, q.Next()!.Id);
+        Assert.Equal(new[] { pick, pl[0].Id }, q.History.Select(e => e.Id));
+        Assert.Equal(pick, q.Previous()!.Id);
+        q.Shuffled = true;
+        Assert.True(q.Shuffled);
+        Assert.Equal(ids.OrderBy(x => x), q.Order.Select(e => e.Id).OrderBy(x => x));
+        Assert.Throws<FFAudioException>(() => q.SetCurrent(123456789));
+        Assert.Null(pl[0].ReplayGain);
+    }
+
+    [Fact]
     public void Lyrics_are_parsed_in_time_order()
     {
         var l = Lyrics.Parse("[ar:x]\n[00:02.00]Two\n[00:01.00][00:03.50]Echo <00:01.20>here\n");

@@ -1143,6 +1143,17 @@ class PlaylistEntry:
     path: str            # ready for play() / queue()
     title: str           # "" when the playlist has none
     duration: float      # -1 when unknown
+    # Since 4.2, for entries of a Playlist / PlayQueue:
+    id: int = 0
+    start_seconds: float = 0.0   # the range to play; 0, 0 = the whole file
+    length_seconds: float = 0.0
+    replaygain: Optional["ReplayGain"] = None   # None when the entry has no values
+    user_key: str = ""
+
+    def play_options(self) -> "PlayOptions":
+        """The options that play this entry: its range and ReplayGain values."""
+        return PlayOptions(start_seconds=self.start_seconds, length_seconds=self.length_seconds,
+                           replaygain=self.replaygain)
 
 
 def _playlist(p) -> list:
@@ -1222,6 +1233,257 @@ def cue_read(path_or_url: str) -> CueSheet:
     if not p:
         raise Error(err.value or Result.ERR_FILE, path_or_url)
     return _cue(p)
+
+
+#+-----------------------------------------------------+
+#| Playlists and the play queue                        |
+#+-----------------------------------------------------+
+
+class Sort(enum.IntEnum):
+    ADDED = 0
+    TITLE = 1
+    PATH = 2
+    DURATION = 3
+    USER_KEY = 4
+
+
+class Repeat(enum.IntEnum):
+    OFF = 0
+    ALL = 1
+    ONE = 2
+
+
+def _entry(p) -> Optional[PlaylistEntry]:
+    if not p:
+        return None
+    e = p.contents
+    rg = ReplayGain._of(e.replaygain)
+    return PlaylistEntry(_dec(e.path), _dec(e.title) or "", e.duration, e.id, e.start_seconds, e.length_seconds,
+                         None if rg.empty else rg, _dec(e.user_key) or "")
+
+
+def _ids(ids) -> tuple:
+    ids = list(ids)
+    return (ctypes.c_int64 * max(1, len(ids)))(*ids), len(ids)
+
+
+class Playlist:
+    """A list of entries in order, each with an id (see ffaudio_playlist.h). Use it from one thread at a time."""
+
+    def __init__(self, _handle=None, _owner=None):
+        self._owner = _owner   # a PlayQueue whose own list this is: kept alive, never freed here
+        self._pl = _handle if _handle is not None else _lib.au_playlist_create()
+        if not self._pl:
+            raise Error(Result.ERR_NO_MEMORY)
+
+    def __del__(self):
+        if getattr(self, "_pl", None) and getattr(self, "_owner", None) is None:
+            _lib.au_playlist_free(self._pl)
+            self._pl = None
+
+    def copy(self) -> "Playlist":
+        """A copy with the same ids."""
+        p = _lib.au_playlist_copy(self._pl)
+        if not p:
+            raise Error(Result.ERR_NO_MEMORY)
+        return Playlist(p)
+
+    def __len__(self) -> int:
+        return _lib.au_playlist_count(self._pl)
+
+    def __getitem__(self, index: int) -> PlaylistEntry:
+        if index < 0:
+            index += len(self)
+        e = _entry(_lib.au_playlist_at(self._pl, index))
+        if e is None:
+            raise IndexError(index)
+        return e
+
+    def __iter__(self):
+        for i in range(len(self)):
+            yield self[i]
+
+    @property
+    def ids(self) -> list:
+        return [e.id for e in self]
+
+    def find(self, id: int) -> Optional[PlaylistEntry]:
+        return _entry(_lib.au_playlist_find(self._pl, id))
+
+    def index_of(self, id: int) -> int:
+        """The entry's index, or -1."""
+        i = _lib.au_playlist_index_of(self._pl, id)
+        return i if i >= 0 else -1
+
+    def add(self, path: str, index: int = -1, title: Optional[str] = None, duration: Optional[float] = None,
+            start_seconds: float = 0.0, length_seconds: float = 0.0, replaygain: Optional[ReplayGain] = None,
+            user_key: Optional[str] = None) -> int:
+        """A new entry before `index` (-1 = at the end), with these values; its id."""
+        id = _lib.au_playlist_add(self._pl, index, _enc(path))
+        _check(id, path)
+        if title:
+            self.set_title(id, title)
+        if duration is not None:
+            self.set_duration(id, duration)
+        if start_seconds or length_seconds:
+            self.set_range(id, start_seconds, length_seconds)
+        if replaygain is not None:
+            self.set_replaygain(id, replaygain)
+        if user_key:
+            self.set_user_key(id, user_key)
+        return id
+
+    def add_from(self, source: "Playlist", id: int, index: int = -1) -> int:
+        """A copy of source's entry `id`: the id it got (the same, unless this list has it already)."""
+        return _check(_lib.au_playlist_add_from(self._pl, index, source._pl, id))
+
+    def add_list(self, source: "Playlist", index: int = -1) -> int:
+        return _check(_lib.au_playlist_add_list(self._pl, index, source._pl))
+
+    def add_file(self, path_or_url: str, index: int = -1) -> int:
+        """The entries of an M3U/M3U8/PLS file or URL; how many."""
+        err = ctypes.c_int(0)
+        p = _lib.au_playlist_read(_enc(path_or_url), ctypes.byref(err))
+        if not p:
+            raise Error(err.value or Result.ERR_FILE, path_or_url)
+        try:
+            return _check(_lib.au_playlist_add_file(self._pl, index, p))
+        finally:
+            _lib.au_playlist_file_release(p)
+
+    def add_cue(self, path_or_url: str, index: int = -1) -> int:
+        """The tracks of a cue sheet, embedded cue sheet or chapters (ranges and ReplayGain values); how many."""
+        err = ctypes.c_int(0)
+        p = _lib.au_cue_read(_enc(path_or_url), ctypes.byref(err))
+        if not p:
+            raise Error(err.value or Result.ERR_FILE, path_or_url)
+        try:
+            return _check(_lib.au_playlist_add_cue(self._pl, index, p))
+        finally:
+            _lib.au_cue_release(p)
+
+    def remove(self, id: int) -> None:
+        _check(_lib.au_playlist_remove(self._pl, id), "no such entry")
+
+    def clear(self) -> None:
+        _check(_lib.au_playlist_clear(self._pl))
+
+    def move(self, id: int, index: int) -> None:
+        _check(_lib.au_playlist_move(self._pl, id, index), "move")
+
+    def set_order(self, ids) -> None:
+        """Put the entries in this order (every id once)."""
+        arr, n = _ids(ids)
+        _check(_lib.au_playlist_set_order(self._pl, arr, n), "not every id once")
+
+    def set_title(self, id: int, title: Optional[str]) -> None:
+        _check(_lib.au_playlist_set_title(self._pl, id, _enc(title)))
+
+    def set_duration(self, id: int, seconds: float) -> None:
+        _check(_lib.au_playlist_set_duration(self._pl, id, seconds))
+
+    def set_range(self, id: int, start_seconds: float, length_seconds: float) -> None:
+        _check(_lib.au_playlist_set_range(self._pl, id, start_seconds, length_seconds))
+
+    def set_replaygain(self, id: int, replaygain: Optional[ReplayGain]) -> None:
+        rg = replaygain._native() if replaygain is not None else None
+        _check(_lib.au_playlist_set_replaygain(self._pl, id, ctypes.byref(rg) if rg is not None else None))
+
+    def set_user_key(self, id: int, key: Optional[str]) -> None:
+        _check(_lib.au_playlist_set_user_key(self._pl, id, _enc(key)))
+
+    def sort(self, key: Sort = Sort.TITLE, descending: bool = False) -> None:
+        """Stable: sorts combine. Text ignores ASCII case and compares numbers by value."""
+        _check(_lib.au_playlist_sort(self._pl, int(key), descending))
+
+    def sort_by(self, key: Callable[[PlaylistEntry], object], reverse: bool = False) -> None:
+        """Sort with a Python key function (stable), e.g. by data of your own looked up by user_key."""
+        entries = list(self)
+        entries.sort(key=key, reverse=reverse)
+        self.set_order(e.id for e in entries)
+
+
+class PlayQueue:
+    """What plays: history <- current -> up next -> the queue's playlist (see ffaudio_playlist.h)."""
+
+    def __init__(self):
+        self._q = _lib.au_play_queue_create()
+        if not self._q:
+            raise Error(Result.ERR_NO_MEMORY)
+        self.playlist = Playlist(_lib.au_play_queue_playlist(self._q), _owner=self)
+        self.up_next = Playlist(_lib.au_play_queue_up_next(self._q), _owner=self)
+
+    def __del__(self):
+        if getattr(self, "_q", None):
+            _lib.au_play_queue_free(self._q)
+            self._q = None
+
+    def set_playlist(self, playlist: Playlist, start_id: int = 0) -> None:
+        """Play from a copy of `playlist` (same ids); start_id becomes current (0: the current entry stays)."""
+        _check(_lib.au_play_queue_set_playlist(self._q, playlist._pl, start_id), "set_playlist")
+
+    @property
+    def shuffled(self) -> bool:
+        return _lib.au_play_queue_shuffled(self._q)
+
+    def set_shuffle(self, on: bool) -> None:
+        _check(_lib.au_play_queue_set_shuffle(self._q, on))
+
+    def set_repeat(self, mode: Repeat) -> None:
+        _check(_lib.au_play_queue_set_repeat(self._q, int(mode)))
+
+    def set_history_size(self, entries: int) -> None:
+        _check(_lib.au_play_queue_set_history_size(self._q, entries))
+
+    def set_clear_on_new_playlist(self, clear: bool) -> None:
+        _check(_lib.au_play_queue_set_clear_on_new_playlist(self._q, clear))
+
+    def set_shuffle_seed(self, seed: int) -> None:
+        _check(_lib.au_play_queue_set_shuffle_seed(self._q, seed))
+
+    @property
+    def current(self) -> Optional[PlaylistEntry]:
+        return _entry(_lib.au_play_queue_current(self._q))
+
+    def peek_next(self) -> Optional[PlaylistEntry]:
+        return _entry(_lib.au_play_queue_peek_next(self._q))
+
+    def set_current(self, id: int) -> None:
+        _check(_lib.au_play_queue_set_current(self._q, id), "not in the queue")
+
+    def next(self) -> Optional[PlaylistEntry]:
+        return _entry(_lib.au_play_queue_next(self._q))
+
+    def previous(self) -> Optional[PlaylistEntry]:
+        return _entry(_lib.au_play_queue_previous(self._q))
+
+    @property
+    def order(self) -> list:
+        """The playlist in play order (its own order, or the shuffled one)."""
+        return [_entry(_lib.au_play_queue_order_at(self._q, i)) for i in range(_lib.au_play_queue_order_count(self._q))]
+
+    @property
+    def order_position(self) -> int:
+        return _lib.au_play_queue_order_position(self._q)
+
+    def move(self, id: int, position: int) -> None:
+        _check(_lib.au_play_queue_move(self._q, id, position), "move")
+
+    def keep_order(self) -> None:
+        _check(_lib.au_play_queue_keep_order(self._q))
+
+    def set_order(self, ids) -> None:
+        arr, n = _ids(ids)
+        _check(_lib.au_play_queue_set_order(self._q, arr, n), "not every id once")
+
+    @property
+    def history(self) -> list:
+        """What played, most recent first."""
+        return [_entry(_lib.au_play_queue_history_at(self._q, i))
+                for i in range(_lib.au_play_queue_history_count(self._q))]
+
+    def clear_history(self) -> None:
+        _check(_lib.au_play_queue_clear_history(self._q))
 
 
 #+-----------------------------------------------------+

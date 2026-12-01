@@ -227,6 +227,16 @@ int main(void) {
     F(AuPlaylistEntry, path);
     F(AuPlaylistEntry, title);
     F(AuPlaylistEntry, duration);
+    F(AuPlaylistEntry, id);
+    F(AuPlaylistEntry, start_seconds);
+    F(AuPlaylistEntry, length_seconds);
+    F(AuPlaylistEntry, replaygain);
+    F(AuPlaylistEntry, replaygain.track_gain_db);
+    F(AuPlaylistEntry, replaygain.track_peak);
+    F(AuPlaylistEntry, replaygain.album_gain_db);
+    F(AuPlaylistEntry, replaygain.album_peak);
+    F(AuPlaylistEntry, replaygain.from_r128);
+    F(AuPlaylistEntry, user_key);
     S(AuPlaylistFile);
     F(AuPlaylistFile, count);
     F(AuPlaylistFile, entries);

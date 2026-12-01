@@ -88,6 +88,8 @@ add_library(ffaudio SHARED
         lib/input.c
         lib/ogg_chain.c
         lib/playlist.c
+        lib/playlist_list.c
+        lib/play_queue.c
         lib/text_list.c
         lib/cue.c
         lib/meters.c
@@ -286,7 +288,7 @@ if(FFAUDIO_BUILD_TESTS)
             # ~/Library/Application Support/ffaudio
             string(APPEND FFAUDIO_TEST_DATA_ENV ";HOME=${CMAKE_BINARY_DIR}/home")
         endif()
-        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder test_lyrics)
+        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder test_lyrics test_play_queue)
             ffaudio_test_exe(${t} tests/${t}.c)
             add_test(NAME ${t} COMMAND ${t} ${FIXTURE_DIR})
             if((t STREQUAL "test_network" OR t STREQUAL "test_decoder") AND WIN32)

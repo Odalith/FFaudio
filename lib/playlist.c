@@ -83,6 +83,8 @@ static const AuPlaylistFile *freeze(const Draft *d) {
     const AuPlaylistEntry **ptr = (const AuPlaylistEntry **)(block + head);
     AuPlaylistEntry *entries = (AuPlaylistEntry *)(block + head + ptrs);
     char *arena = (char *)(block + head + ptrs + items);
+    char *empty = arena + chars;   // the last byte: "" for every entry's user_key
+    *empty = '\0';
     for (int i = 0; i < d->n; i++) {
         const size_t lp = strlen(d->items[i].path) + 1, lt = strlen(d->items[i].title) + 1;
         memcpy(arena, d->items[i].path, lp);
@@ -92,6 +94,11 @@ static const AuPlaylistFile *freeze(const Draft *d) {
         entries[i].title = arena;
         arena += lt;
         entries[i].duration = d->items[i].duration;
+        // Fields of AuPlaylist entries (since 4.2): none here
+        entries[i].id = 0;
+        entries[i].start_seconds = entries[i].length_seconds = 0;
+        entries[i].replaygain = AU_REPLAYGAIN_NONE;
+        entries[i].user_key = empty;
         ptr[i] = &entries[i];
     }
     pl->count = d->n;

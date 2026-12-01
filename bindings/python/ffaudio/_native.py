@@ -18,7 +18,7 @@ import ctypes
 import os
 import sys
 from ctypes import (CFUNCTYPE, POINTER, Structure, Union, c_bool, c_char, c_char_p, c_double, c_float, c_int,
-                    c_int32, c_int64, c_size_t, c_uint8, c_void_p)
+                    c_int32, c_int64, c_size_t, c_uint64, c_uint8, c_void_p)
 
 ABI_MAJOR = 4   # the major version these declarations are for (the soname: libffaudio.so.4)
 
@@ -250,7 +250,12 @@ class AuLevels(Structure):
 
 
 class AuPlaylistEntry(Structure):
-    _fields_ = [("path", c_char_p), ("title", c_char_p), ("duration", c_double)]
+    _fields_ = [("path", c_char_p), ("title", c_char_p), ("duration", c_double), ("id", c_int64),
+                ("start_seconds", c_double), ("length_seconds", c_double), ("replaygain", AuReplayGain),
+                ("user_key", c_char_p)]
+
+
+AuPlaylistCompareFn = CFUNCTYPE(c_int, POINTER(AuPlaylistEntry), POINTER(AuPlaylistEntry), c_void_p)
 
 
 class AuPlaylistFile(Structure):
@@ -421,6 +426,54 @@ _FUNCTIONS = {
     "au_cue_read": (_p(AuCueSheet), [c_char_p, _p(c_int)]),
     "au_cue_parse": (_p(AuCueSheet), [c_char_p, c_size_t, c_char_p, _p(c_int)]),
     "au_cue_release": (None, [_p(AuCueSheet)]),
+    "au_playlist_create": (_opaque, []),
+    "au_playlist_copy": (_opaque, [_opaque]),
+    "au_playlist_free": (None, [_opaque]),
+    "au_playlist_add": (c_int64, [_opaque, c_int, c_char_p]),
+    "au_playlist_add_from": (c_int64, [_opaque, c_int, _opaque, c_int64]),
+    "au_playlist_add_list": (c_int, [_opaque, c_int, _opaque]),
+    "au_playlist_add_file": (c_int, [_opaque, c_int, _p(AuPlaylistFile)]),
+    "au_playlist_add_cue": (c_int, [_opaque, c_int, _p(AuCueSheet)]),
+    "au_playlist_remove": (c_int, [_opaque, c_int64]),
+    "au_playlist_clear": (c_int, [_opaque]),
+    "au_playlist_move": (c_int, [_opaque, c_int64, c_int]),
+    "au_playlist_set_order": (c_int, [_opaque, _p(c_int64), c_int]),
+    "au_playlist_set_title": (c_int, [_opaque, c_int64, c_char_p]),
+    "au_playlist_set_duration": (c_int, [_opaque, c_int64, c_double]),
+    "au_playlist_set_range": (c_int, [_opaque, c_int64, c_double, c_double]),
+    "au_playlist_set_replaygain": (c_int, [_opaque, c_int64, _p(AuReplayGain)]),
+    "au_playlist_set_user_key": (c_int, [_opaque, c_int64, c_char_p]),
+    "au_playlist_count": (c_int, [_opaque]),
+    "au_playlist_at": (_p(AuPlaylistEntry), [_opaque, c_int]),
+    "au_playlist_find": (_p(AuPlaylistEntry), [_opaque, c_int64]),
+    "au_playlist_index_of": (c_int, [_opaque, c_int64]),
+    "au_playlist_sort": (c_int, [_opaque, c_int, c_bool]),
+    "au_playlist_sort_with": (c_int, [_opaque, AuPlaylistCompareFn, c_void_p]),
+    "au_play_queue_create": (_opaque, []),
+    "au_play_queue_free": (None, [_opaque]),
+    "au_play_queue_set_playlist": (c_int, [_opaque, _opaque, c_int64]),
+    "au_play_queue_playlist": (_opaque, [_opaque]),
+    "au_play_queue_up_next": (_opaque, [_opaque]),
+    "au_play_queue_set_shuffle": (c_int, [_opaque, c_bool]),
+    "au_play_queue_shuffled": (c_bool, [_opaque]),
+    "au_play_queue_set_repeat": (c_int, [_opaque, c_int]),
+    "au_play_queue_set_history_size": (c_int, [_opaque, c_int]),
+    "au_play_queue_set_clear_on_new_playlist": (c_int, [_opaque, c_bool]),
+    "au_play_queue_set_shuffle_seed": (c_int, [_opaque, c_uint64]),
+    "au_play_queue_current": (_p(AuPlaylistEntry), [_opaque]),
+    "au_play_queue_peek_next": (_p(AuPlaylistEntry), [_opaque]),
+    "au_play_queue_set_current": (c_int, [_opaque, c_int64]),
+    "au_play_queue_next": (_p(AuPlaylistEntry), [_opaque]),
+    "au_play_queue_previous": (_p(AuPlaylistEntry), [_opaque]),
+    "au_play_queue_order_count": (c_int, [_opaque]),
+    "au_play_queue_order_at": (_p(AuPlaylistEntry), [_opaque, c_int]),
+    "au_play_queue_order_position": (c_int, [_opaque]),
+    "au_play_queue_move": (c_int, [_opaque, c_int64, c_int]),
+    "au_play_queue_keep_order": (c_int, [_opaque]),
+    "au_play_queue_set_order": (c_int, [_opaque, _p(c_int64), c_int]),
+    "au_play_queue_history_count": (c_int, [_opaque]),
+    "au_play_queue_history_at": (_p(AuPlaylistEntry), [_opaque, c_int]),
+    "au_play_queue_clear_history": (c_int, [_opaque]),
     # ffaudio_decoder.h
     "au_decode_options_create": (_opaque, []),
     "au_decode_options_free": (None, [_opaque]),

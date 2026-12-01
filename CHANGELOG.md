@@ -14,6 +14,13 @@
 - Lyrics: `au_lyrics_read()` reads a `.lrc` file next to a file, or its lyrics tags (ID3 USLT, Vorbis comments, MP4,
   APEv2, Matroska), synced (LRC times, `[offset:]`, word times taken out) or plain; `au_lyrics_parse()` for text in
   memory, `au_lyrics_line_at()` for the line sung at a position.
+- Playlists and a play queue (`ffaudio_playlist.h`). `AuPlaylist` is a list of entries (path, title, duration, range,
+  ReplayGain values and a key of the application's own) with ids that copies keep: insert anywhere, move, remove, sort
+  (built-in keys, a comparison function, or an order from the application). `AuPlayQueue` is what plays: the history,
+  the current entry, up next (explicit picks, never shuffled) and a copy of a playlist, in order or shuffled (entries
+  added while shuffled land among those not played yet; turning shuffle off continues from the current entry), with
+  repeat, next and previous. It only keeps the order: the application plays its entries with `au_queue()` and says
+  what started. `AuPlaylistEntry` gained the fields for this (an `AuPlaylistFile`'s entries leave them empty).
 
 ### Fixed
 - `au_play_options_set_replaygain()` with values that are all NaN (`AU_REPLAYGAIN_NONE`) switched the ReplayGain cache

@@ -112,6 +112,32 @@ class WithoutPlayer(unittest.TestCase):
         self.assertGreater(t.start_seconds, 0)
         self.assertEqual(t.play_options().start_seconds, t.start_seconds)
 
+    def test_playlist_and_queue(self):
+        pl = ffaudio.Playlist()
+        ids = [pl.add(f"/m/{i}.flac", title=f"Track {i}", user_key=f"k{20 - i}") for i in range(10, 0, -1)]
+        self.assertEqual(len(pl), 10)
+        pl.sort(ffaudio.Sort.TITLE)
+        self.assertEqual([e.title for e in pl][:3], ["Track 1", "Track 2", "Track 3"])
+        pl.sort_by(lambda e: e.user_key)
+        self.assertEqual(pl[0].user_key, "k10")
+        self.assertEqual(pl.copy().ids, pl.ids)
+        q = ffaudio.PlayQueue()
+        q.set_shuffle_seed(7)
+        q.set_playlist(pl, pl[0].id)
+        self.assertEqual(q.current.id, pl[0].id)
+        pick = q.up_next.add("/m/pick.flac")
+        self.assertEqual(q.peek_next().id, pick)
+        self.assertEqual(q.next().id, pick)
+        self.assertEqual(q.next().id, pl[1].id)
+        self.assertEqual([e.id for e in q.history], [pick, pl[0].id])
+        self.assertEqual(q.previous().id, pick)
+        q.set_shuffle(True)
+        self.assertTrue(q.shuffled)
+        self.assertEqual(sorted(e.id for e in q.order), sorted(ids))
+        with self.assertRaises(ffaudio.Error):
+            q.set_current(123456789)
+        self.assertEqual(pl[0].play_options().start_seconds, 0.0)
+
     def test_lyrics(self):
         l = ffaudio.lyrics_parse("[ti:x]\n[00:02.00]Two\n[00:01.00][00:03.50]Echo <00:01.20>here\n")
         self.assertTrue(l.synced)
