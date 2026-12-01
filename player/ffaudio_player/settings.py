@@ -73,9 +73,10 @@ class Settings:
     effects: EffectSettings = field(default_factory=EffectSettings)
     # The session
     queue: list = field(default_factory=list)       # in the order the user made (the "truth")
-    shuffle_order: list = field(default_factory=list)   # while shuffled: the queue as shown, as indexes into queue
-    current: int = -1                   # index into the queue as shown
+    shuffle_order: list = field(default_factory=list)   # while shuffled: the play order, as indexes into queue
+    current: int = -1                   # index into the play order (the queue as shown below up next)
     position: float = 0.0
+    up_next: list = field(default_factory=list)     # "play next" picks, played before the rest of the queue
 
     @property
     def path(self) -> str:

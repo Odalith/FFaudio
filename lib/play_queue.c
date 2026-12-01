@@ -373,8 +373,23 @@ const AuPlaylistEntry *au_play_queue_next(AuPlayQueue *q) {
     return au_play_queue_current(q);
 }
 
+// Nothing heard before the current entry: the playlist entry before it in play order becomes current (the current
+// one stays in the playlist, and is not added to the history: back again goes further back)
+static const AuPlaylistEntry *previous_in_order(AuPlayQueue *q) {
+    if (q->current.e && q->current.src != SRC_PLAYLIST) return NULL;
+    const int p = order_index(q, q->position);
+    if (p <= 0) return NULL;
+    PlEntry *copy = pl_entry_copy(pl_entry_of(q->playlist, order_id(q, p - 1)));
+    if (!copy) return NULL;
+    av_free(q->current.e);
+    q->current = (Played){ copy, SRC_PLAYLIST };
+    q->position = copy->pub.id;
+    return au_play_queue_current(q);
+}
+
 const AuPlaylistEntry *au_play_queue_previous(AuPlayQueue *q) {
-    if (!q || q->history_n == 0) return NULL;
+    if (!q) return NULL;
+    if (q->history_n == 0) return previous_in_order(q);
     const Played h = q->history[--q->history_n];
     const bool h_in_playlist = h.src == SRC_PLAYLIST && playlist_index(q->playlist, h.e->pub.id) >= 0;
     const Played c = q->current;

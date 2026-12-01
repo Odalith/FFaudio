@@ -236,7 +236,13 @@ static void test_up_next(void) {
     CHECK(!strcmp(title_of(au_play_queue_previous(q)), "t1") && id_at(up, 0) == u);
     CHECK(au_play_queue_peek_next(q)->id == u);
     CHECK(!strcmp(title_of(au_play_queue_previous(q)), "t0") && au_play_queue_order_position(q) == 0);
-    CHECK(au_play_queue_previous(q) == NULL);               // the history is empty
+    CHECK(au_play_queue_previous(q) == NULL);               // the history is empty, and t0 is the first
+
+    // Started in the middle: with nothing heard before, back goes through the playlist's order (and on back)
+    AuPlayQueue *m = make_queue(pl, id_at(pl, 3));
+    CHECK(!strcmp(title_of(au_play_queue_previous(m)), "t2") && !strcmp(title_of(au_play_queue_previous(m)), "t1"));
+    CHECK(au_play_queue_history_count(m) == 0 && !strcmp(title_of(au_play_queue_peek_next(m)), "t2"));
+    au_play_queue_free(m);
     CHECK(au_play_queue_next(q)->id == u && !strcmp(title_of(au_play_queue_next(q)), "t1"));
 
     // History size and clearing

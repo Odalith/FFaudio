@@ -124,7 +124,31 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([it.path for it in again.items], [it.path for it in self.engine.items])
         self.engine.toggle_shuffle()
         self.assertEqual(self.engine.items, items + [extra])
-        self.assertEqual(self.engine.cursor, self.engine.items.index(self.engine.current))
+        self.assertEqual(self.engine.q.order_position, self.engine.items.index(self.engine.current))
+
+    def test_up_next_plays_first_and_keeps_the_queue(self):
+        items = [Item(fx(f)) for f in ("join_a.flac", "join_b.flac", "s44_stereo.flac")]
+        self.engine.add(items, play=True)
+        self.run_until(lambda: self.engine.current is items[0])
+        pick = Item(fx("s44_mono.wav"))
+        self.engine.add_next([pick])                            # played next, before the rest of the queue
+        self.assertIs(self.engine.items[0], pick)
+        self.assertEqual(self.engine.up_next_count, 1)
+        self.engine.play_next(items[2])                         # a copy in up next; the queue keeps its own
+        self.assertEqual(self.engine.up_next_count, 2)
+        copy = self.engine.items[0]
+        self.assertEqual(copy.path, items[2].path)
+        self.assertIsNot(copy, items[2])
+        self.assertEqual(self.engine.truth, items)
+        self.run_until(lambda: len(self.started()) >= 5, timeout=20)
+        self.assertEqual([it.path for it in self.started()[:5]],
+                         [items[0].path, items[2].path, pick.path, items[1].path, items[2].path])
+        self.assertEqual(self.engine.up_next_count, 0)
+        # Saved with the session
+        self.engine.add_next([Item(fx("join_b.flac"))])
+        self.engine.save_session()
+        again = Engine(settings_module.Settings.load(), self.calls.put)
+        self.assertEqual(again.up_next_count, 1)
 
     def test_repeat_track_and_queue(self):
         a, b = Item(fx("join_a.flac")), Item(fx("join_b.flac"))
@@ -145,8 +169,9 @@ class EngineTests(unittest.TestCase):
 
     def test_previous_and_seek(self):
         a, b = Item(fx("long_6s.flac")), Item(fx("cd_6s.flac"))
-        self.engine.add([a, b])
-        self.engine.play_item(b)
+        self.engine.add([a, b], play=True)
+        self.run_until(lambda: self.engine.current is a)
+        self.engine.next()
         self.run_until(lambda: self.engine.current is b)
         self.engine.seek_by(4)
         self.run_until(lambda: ffaudio.status().position > 3.5)
@@ -291,6 +316,12 @@ class UITests(unittest.TestCase):
             self.assertEqual(len(app.main.row_items), 3)
             self.assertIs(eng.current, target)
             await pilot.press("escape")
+
+            # i on a row: a copy of it in up next, marked and counted; the queue keeps its own
+            await pilot.press("i")
+            await self.wait(pilot, lambda: eng.up_next_count == 1)
+            self.assertIn("1 up next", str(app.main.query_one("#queue-pane").border_title))
+            self.assertEqual(len(eng.truth), 3)
             await pilot.press("q")
 
         app = self.run_app(script, [fx("long_6s.flac"), fx("cd_6s.flac"), fx("join_a.flac")])

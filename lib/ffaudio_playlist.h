@@ -287,7 +287,8 @@ extern "C" {
     // returned; NULL at the end (nothing changes)
     FFAUDIO_API const AuPlaylistEntry *au_play_queue_next(AuPlayQueue *queue);
     // Back: the most recent entry of the history becomes current, and is returned; the current one goes back where
-    // it was (the front of up next, or the playlist comes to it next). NULL when the history is empty.
+    // it was (the front of up next, or the playlist comes to it next). With an empty history (nothing played before
+    // the current entry) the playlist entry before it in play order; NULL at the start.
     FFAUDIO_API const AuPlaylistEntry *au_play_queue_previous(AuPlayQueue *queue);
 
     // The playlist in play order (its own order, or the shuffled one)
