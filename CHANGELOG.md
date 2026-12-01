@@ -31,6 +31,11 @@
   PyPI's trusted publishing).
 
 ### Fixed
+- The release builds' soxr (made by `scripts/build-deps.sh` without OpenMP) had no working locks around its shared FFT
+  table cache, so two resamplers starting at once (a track queued while another plays, a crossfade, the gain scan)
+  could crash or produce wrong audio. It hit where soxr uses its plain-C engines: on ARM (Linux arm64 and the macOS
+  arm64 archives of 4.1.x) and on x86 CPUs without AVX. soxr is now built with real reader/writer locks
+  (`scripts/soxr/ccrw2.h`) and checked from 8 threads at once during the build (`scripts/soxr/check_soxr.c`).
 - `au_play_options_set_replaygain()` with values that are all NaN (`AU_REPLAYGAIN_NONE`) switched the ReplayGain cache
   and the file's tags off for that track, as an override without values; the readme's cue sheet example passed a
   track's gains like that, so cue tracks without `REM REPLAYGAIN_*` lines played without any gain. All-NaN values now
