@@ -51,8 +51,8 @@ The goal: a full-featured, high-quality player engine that covers ~98% of music 
 - LGPL-2.1
 
 ## Downloads
-[Releases](https://github.com/Odalith/ffAudio/releases) have ready-built archives for Linux x86_64, Windows
-x86_64 (MinGW/UCRT) and macOS (x86_64 for macOS 10.15+, arm64 for macOS 11+). Each contains ffaudio, an LGPL build of
+[Releases](https://github.com/Odalith/ffAudio/releases) have ready-built archives for Linux (x86_64, and arm64 since
+4.2; glibc 2.39+), Windows x86_64 (MinGW/UCRT) and macOS (x86_64 for macOS 10.15+, arm64 for macOS 11+). Each contains ffaudio, an LGPL build of
 FFmpeg trimmed for audio playback (every audio decoder, demuxer and audio filter, and http/https for streams; no
 encoders or video) and soxr (and bs2b on Linux and Windows), with headers, pkg-config and CMake files
 (`find_package(ffaudio)`). The Windows and macOS archives also have SDL2; on Linux SDL2 comes from the system. The
@@ -803,7 +803,7 @@ how the event-order bug above was found.
   real time, offline)
 - [ ] SDL3 port, or native audio backends instead of SDL
 - [x] Release binaries for Linux, Windows and macOS (Intel and Apple silicon)
-- [ ] Linux arm64 release archives and NuGet runtime
+- [x] Linux arm64 release archives and NuGet runtime (4.2)
 - [x] Test macOS (Intel on real hardware; Apple silicon in CI only so far)
 - [ ] Test Android and iOS
 - [x] C# bindings for this API (`bindings/csharp`, replacing the separate FFAudioSharp project)

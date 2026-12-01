@@ -43,9 +43,18 @@ jobs:
           fi
 
   linux:
-    name: Linux x86_64
+    name: Linux ${{ matrix.arch }}
     needs: check
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          # GitHub's arm64 runners (free for public repositories); the same Ubuntu, so the same glibc 2.39
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
 
@@ -59,19 +68,20 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/apt-cache
-          key: apt-release-ubuntu-24.04-${{ steps.apt-key.outputs.month }}-${{ hashFiles('.github/workflows/release.yml') }}
+          key: apt-release-ubuntu-24.04-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}-${{ hashFiles('.github/workflows/release.yml') }}
           restore-keys: |
-            apt-release-ubuntu-24.04-${{ steps.apt-key.outputs.month }}-
-            apt-release-ubuntu-24.04-
-            apt-ubuntu-24.04-${{ steps.apt-key.outputs.month }}-
-            apt-ubuntu-24.04-
+            apt-release-ubuntu-24.04-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}-
+            apt-release-ubuntu-24.04-${{ runner.arch }}-
+            apt-ubuntu-24.04-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}-
+            apt-ubuntu-24.04-${{ runner.arch }}-
 
       - name: Install build tools
         run: |
           mkdir -p ~/apt-cache/partial
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-cache" \
-            ninja-build nasm patchelf libsdl2-dev libbs2b-dev libgnutls28-dev ffmpeg
+            ninja-build patchelf libsdl2-dev libbs2b-dev libgnutls28-dev ffmpeg \
+            ${{ matrix.arch == 'x86_64' && 'nasm' || '' }}
           # apt leaves root-owned files behind; the cache action needs to read them
           sudo rm -f ~/apt-cache/lock
           sudo chown -R "$USER" ~/apt-cache
@@ -84,7 +94,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: deps
-          key: deps-linux-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
+          key: deps-linux-${{ matrix.arch }}-${{ hashFiles('scripts/build-deps.sh') }}
 
       - name: Build FFmpeg and soxr
         if: steps.deps.outputs.cache-hit != 'true'
@@ -112,16 +122,16 @@ jobs:
       - name: Package
         run: |
           cmake --install build
-          scripts/package.sh "ffaudio-${{ needs.check.outputs.version }}-linux-x86_64" deps/prefix stage dist
+          scripts/package.sh "ffaudio-${{ needs.check.outputs.version }}-linux-${{ matrix.arch }}" deps/prefix stage dist
           mkdir -p sources
           cp deps/work/ffmpeg-*.tar.xz deps/work/soxr-*-Source.tar.xz sources/
-          cp deps/prefix/share/licenses/ffmpeg/BUILD.txt sources/ffmpeg-build-linux-x86_64.txt
+          cp deps/prefix/share/licenses/ffmpeg/BUILD.txt "sources/ffmpeg-build-linux-${{ matrix.arch }}.txt"
 
       # Built against the unpacked archive only, run without any library path: catches anything not bundled
       - name: Smoke test the archive
         run: |
           mkdir -p smoke
-          tar -xJf dist/ffaudio-*-linux-x86_64.tar.xz -C smoke
+          tar -xJf dist/ffaudio-*-linux-${{ matrix.arch }}.tar.xz -C smoke
           a="$(echo "$PWD"/smoke/ffaudio-*)"
           cc -std=c11 -Wall tests/release_smoke.c -o smoke/run \
             $(PKG_CONFIG_PATH="$a/lib/pkgconfig" pkg-config --cflags --libs ffaudio) -lm -Wl,-rpath,"$a/lib"
@@ -137,15 +147,23 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-x86_64
+          name: linux-${{ matrix.arch }}
           path: |
             dist/*.tar.xz
             dist/*.sha256
 
+      # The sources once (the same tarballs on both); each build's FFmpeg configuration comes along with it
       - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'x86_64'
         with:
           name: sources
           path: sources/*
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch != 'x86_64'
+        with:
+          name: sources-linux-${{ matrix.arch }}
+          path: sources/ffmpeg-build-linux-${{ matrix.arch }}.txt
 
   windows:
     name: Windows x86_64 (MSYS2 UCRT64)
@@ -349,6 +367,8 @@ jobs:
             echo "### Downloads"
             echo "The archives contain ffaudio with an LGPL build of FFmpeg $(sed -n 's/^FFMPEG_VERSION=//p' scripts/build-deps.sh) and soxr made by"
             echo "\`scripts/build-deps.sh\`; their source tarballs are attached. Each archive's README.txt lists what is inside."
+            echo
+            echo "Linux: \`linux-x86_64\` and \`linux-arm64\` (glibc 2.39 or newer, e.g. Ubuntu 24.04) use the system's SDL2."
             echo
             echo "macOS: \`macos-x86_64\` (Intel, macOS 10.15 or newer) and \`macos-arm64\` (Apple silicon, macOS 11 or newer)"
             echo "bundle SDL2 as well. The arm64 archive is built and tested on GitHub's Apple silicon runners but has not"

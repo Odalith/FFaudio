@@ -34,8 +34,8 @@ await foreach (var e in FFAudio.ReadEventsAsync(cancellationToken))
 dotnet add package Odalith.FFAudioSharp
 ```
 
-The package (4.1.0 and newer) has the native libraries for Windows x64, Linux x64, macOS on Intel (10.15 or newer)
-and macOS on Apple silicon (11 or newer): ffaudio, an LGPL build of FFmpeg trimmed for playback, soxr, and SDL2 on
+The package (4.1.0 and newer) has the native libraries for Windows x64, Linux x64 (and arm64 from 4.2), macOS on
+Intel (10.15 or newer) and macOS on Apple silicon (11 or newer): ffaudio, an LGPL build of FFmpeg trimmed for playback, soxr, and SDL2 on
 Windows and macOS. Nothing else to install, except on Linux: SDL2 (2.24 or newer) comes from the system
 (`libsdl2-2.0-0` on Debian/Ubuntu, `sdl2` on Arch/Fedora), and the libraries need glibc 2.39 or newer (Ubuntu 24.04,
 Debian 13, Fedora 40). The Apple silicon libraries are built and tested on GitHub's macOS runners, not yet on a real

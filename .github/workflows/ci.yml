@@ -34,7 +34,7 @@ jobs:
 
   linux:
     name: Linux (${{ matrix.name }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: 60
     continue-on-error: ${{ matrix.experimental }}
     strategy:
@@ -68,6 +68,13 @@ jobs:
             sanitizer: none
             chaos: ON
             experimental: true
+          # GitHub's arm64 runners (free for public repositories): the platform of the linux-arm64 archive
+          - name: arm64
+            build_type: RelWithDebInfo
+            sanitizer: none
+            chaos: OFF
+            experimental: false
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
 
@@ -86,10 +93,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/apt-cache
-          key: apt-ubuntu-24.04-${{ steps.apt-key.outputs.month }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          key: apt-ubuntu-24.04-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}-${{ hashFiles('.github/workflows/ci.yml') }}
           restore-keys: |
-            apt-ubuntu-24.04-${{ steps.apt-key.outputs.month }}-
-            apt-ubuntu-24.04-
+            apt-ubuntu-24.04-${{ runner.arch }}-${{ steps.apt-key.outputs.month }}-
+            apt-ubuntu-24.04-${{ runner.arch }}-
 
       # cmake and pkg-config come with the runner image
       - name: Install dependencies
@@ -139,7 +146,7 @@ jobs:
       # How late sleeping threads wake on this runner (tests/timer_jitter.c): informational, to compare GitHub's
       # macOS VMs, whose timing-sensitive tests flake, with the other runners (readme: "Timing on GitHub's macOS runners")
       - name: Timer jitter
-        if: matrix.name == 'release'
+        if: matrix.name == 'release' || matrix.name == 'arm64'
         continue-on-error: true
         run: build/timer_jitter
 
