@@ -53,6 +53,9 @@ class Layout(unittest.TestCase):
             walk(s, "", 0)
         self.assertEqual(checked, len(c), "layout.c prints something the declarations lack: run make_layout.py")
 
+    def test_every_declared_function_is_in_the_library(self):
+        self.assertEqual(n.MISSING, [], "declared in _native.py but not exported by this libffaudio")
+
     def test_event_has_its_abi_size(self):
         self.assertEqual(ctypes.sizeof(n.AuEvent), 72)
 

@@ -150,10 +150,18 @@ jobs:
         continue-on-error: true
         run: build/timer_jitter
 
+      # A crash leaves a core dump, read in the next step
       - name: Test
         env:
           FFAUDIO_CHAOS: ${{ matrix.chaos == 'ON' && '1:10:2000' || '' }}
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          sudo sysctl -q kernel.core_pattern="$RUNNER_TEMP/core.%e.%p"
+          ulimit -c unlimited
+          ctest --test-dir build --output-on-failure
+
+      - name: Backtraces of crashed tests
+        if: failure()
+        run: scripts/dev/ci_backtraces.sh build "$RUNNER_TEMP"
 
       - name: Exported functions (abi/ffaudio.symbols)
         if: matrix.name == 'release'

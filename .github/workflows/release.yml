@@ -116,8 +116,16 @@ jobs:
             -DFFAUDIO_RELOCATABLE=ON -DFFAUDIO_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/stage"
           cmake --build build
 
+      # A crash leaves a core dump, read in the next step (the arm64 build once crashed where x86_64 never did)
       - name: Test with the bundled FFmpeg
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          sudo sysctl -q kernel.core_pattern="$RUNNER_TEMP/core.%e.%p"
+          ulimit -c unlimited
+          ctest --test-dir build --output-on-failure
+
+      - name: Backtraces of crashed tests
+        if: failure()
+        run: scripts/dev/ci_backtraces.sh build "$RUNNER_TEMP"
 
       - name: Package
         run: |

@@ -501,8 +501,22 @@ _FUNCTIONS = {
     "au_waveform_release": (None, [_p(AuWaveform)]),
 }
 
+def _missing(name):
+    def call(*args, **kwargs):
+        raise NotImplementedError(f"{name} is not in libffaudio {lib.au_get_version().decode()}: it needs a newer 4.x")
+    return call
+
+
+# Minor versions only add functions: bindings newer than the library still load, and a function the library does not
+# have (yet) raises NotImplementedError when called, as it would fail to resolve in C# (MISSING lists them)
+MISSING = []
 for _name, (_res, _args) in _FUNCTIONS.items():
-    _f = getattr(lib, _name)
+    try:
+        _f = getattr(lib, _name)
+    except AttributeError:
+        MISSING.append(_name)
+        setattr(lib, _name, _missing(_name))
+        continue
     _f.restype = _res
     _f.argtypes = _args
 

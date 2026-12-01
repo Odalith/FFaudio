@@ -32,23 +32,34 @@ with wave.open(path, "wb") as w:
 info = ffaudio.probe(path)
 assert info.sample_rate == 44100 and info.channels == 2, info
 
-with ffaudio.Decoder(path, ffaudio.DecodeOptions(sample_rate=48000)) as d:
-    frames = sum(len(block) for block in d) // d.channels
-assert abs(frames - 48000) < 64, frames
+# A pull request's test build pairs the branch's bindings with the latest release's libraries: what that release does
+# not have yet is left out (the bindings load all the same)
+major, minor = (int(x) for x in ffaudio.version().split(".")[:2])
+new_api = (major, minor) >= (4, 2)
+if not new_api:
+    print(f"library {ffaudio.version()}: the 4.2 parts are skipped ({len(_native.MISSING)} functions missing)")
 
-wf = ffaudio.waveform(path, 10)
-assert abs(wf.max[5] - 12000 / 32768) < 0.01, wf.max
+if new_api:
+    with ffaudio.Decoder(path, ffaudio.DecodeOptions(sample_rate=48000)) as d:
+        frames = sum(len(block) for block in d) // d.channels
+    assert abs(frames - 48000) < 64, frames
 
-pl = ffaudio.Playlist()
-pl.add(path, title="Sine")
-q = ffaudio.PlayQueue()
-q.set_playlist(pl)
-entry = q.next()
-assert entry and entry.title == "Sine"
+    wf = ffaudio.waveform(path, 10)
+    assert abs(wf.max[5] - 12000 / 32768) < 0.01, wf.max
+
+    pl = ffaudio.Playlist()
+    pl.add(path, title="Sine")
+    q = ffaudio.PlayQueue()
+    q.set_playlist(pl)
+    entry = q.next()
+    assert entry and entry.title == "Sine"
+    play_path, options = entry.path, entry.play_options()
+else:
+    play_path, options = path, None
 
 ffaudio.gain_cache_set_file("")
 ffaudio.init("wheel smoke")
-h = ffaudio.play(entry.path, entry.play_options())
+h = ffaudio.play(play_path, options)
 deadline = time.monotonic() + 30
 ended = None
 while time.monotonic() < deadline and ended is None:
