@@ -37,8 +37,8 @@
 #include <math.h>
 
 #define FFAUDIO_VERSION_MAJOR 4
-#define FFAUDIO_VERSION_MINOR 1
-#define FFAUDIO_VERSION_PATCH 1
+#define FFAUDIO_VERSION_MINOR 2
+#define FFAUDIO_VERSION_PATCH 0
 
 #ifdef __cplusplus
 extern "C" {

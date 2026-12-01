@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.2.0 (unreleased)
+
+### Development
+- The pinned test fixtures are downloaded up to three times (both Windows CI legs once got an HTTP error from
+  GitHub at the same moment), with the hash checked afterwards and the HTTP error in the message.
+
 ## 4.1.1 (2026-11-30)
 
 ### Fixed
@@ -20,8 +26,6 @@
 - `scripts/dev/golden.sh` renders the reference from the current build's fixtures: since 4.1.0 a tag's own build
   fetches the pinned fixture archive, so the nightly comparison with `v4.1.0` played different files and failed.
   The nightly jobs retry package downloads.
-- The pinned test fixtures are downloaded up to three times (both Windows CI legs once got an HTTP error from
-  GitHub at the same moment), with the hash checked afterwards and the HTTP error in the message.
 
 ## 4.1.0 (2026-11-28)
 
