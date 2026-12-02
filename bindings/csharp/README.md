@@ -83,6 +83,9 @@ to the executable unless the application asks for them to be embedded.
 | `GainCache`, `GainScan` | The shared per-user ReplayGain cache, and background measurement. |
 | `PlaylistFile`, `CueSheet` | `.m3u`/`.m3u8`/`.pls`; `.cue` sheets, embedded cue sheets and chapters as tracks that join to the sample. |
 | `Spectrum` | FFT bins and log-spaced bands for visualizers. |
+| `Decoder`, `Waveform` | A file or stream as float samples, without the player; waveform data for seek bars. |
+| `Fingerprint` | Chromaprint fingerprints (`Text` and `Duration` for AcoustID, `Raw`), and `Compare` to find the same recording locally (4.3). |
+| `FFAudio.Render`, `RenderOffline` | With `FFAudio.SetHint(FFAudio.HintOutput, "application")` before `Init`: the mix into your own `Span<float>`, from your audio callback (never waits) or as fast as decoding goes (4.3). |
 
 [ffaudio.h](../../lib/ffaudio.h) and the other headers describe what each call does; the C# names are the C names in
 PascalCase without `au_`.

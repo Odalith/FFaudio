@@ -52,6 +52,12 @@ The names are the C names without `au_`. `ffaudio.h` and the other headers say w
   curve, a loudness progress function). Keep those short.
 - **`FilterBuilder`** chains: `FilterBuilder().add_equalizer(eq, name="eq").add_limiter().string`.
 - **Strings** are `str` in and out (UTF-8).
+- **Your own audio output** (4.3): `set_hint(HINT_OUTPUT, "application")` before `init()`, then `render_into(buffer,
+  channels, rate)` from your audio callback fills any writable float32 buffer (`array('f')`, a NumPy array, a
+  `memoryview`) without allocating; `render_offline_into()` renders as fast as decoding goes, and `render()` /
+  `render_offline()` return a new `array('f')`. `examples/export_wav.py` exports a queue to a WAV file.
+- **Fingerprints** (4.3): `fingerprint(path)` returns a `Fingerprint` (`.text` and `.duration` for AcoustID, `.raw`);
+  `a.compare(b)` gives `(score, offset)`, about 0.5 for unrelated audio and 0.9 or more for the same recording.
 
 `ffaudio._native` is the C API one to one (ctypes structs and prototypes), for anything the Pythonic layer leaves out.
 

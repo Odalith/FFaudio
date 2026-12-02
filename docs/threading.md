@@ -267,8 +267,9 @@ the audio callback (consumer):
 ### `au_init()`
 
 1. Allocate the player, create its mutexes and semaphores, `events_open()` (first: a failure's reason is queued).
-2. FFmpeg's log level; the output backend's `init()` (SDL2: hints, `SDL_InitSubSystem(AUDIO | EVENTS)`,
-   `SDL_AddEventWatch(device_event_watch)`).
+2. FFmpeg's log level; the output backend's `init()` (SDL3/SDL2: hints, SDL3 also copies SDL's audio
+   variables from the environment, `SDL_InitSubSystem(AUDIO | EVENTS)`, `SDL_AddEventWatch(device_event_watch)`; the application output: nothing to
+   start).
 3. Under `lifecycle_mutex`: `audio_player = ap`.
 4. Start the control thread; wait on `started_sem` until it has stored its thread id. Then
    `av_log_set_callback(ffmpeg_log)`. Every failure until here goes through `player_free()`.
