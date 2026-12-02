@@ -65,7 +65,8 @@ for spec in linux-x64:linux-x86_64.tar.xz:libffaudio.so.4 linux-arm64:linux-arm6
             done ;;
         win-x64)
             # An SDL2.dll that is sdl2-compat loads SDL3.dll with a plain LoadLibrary, which does not look in
-            # runtimes/win-x64/native, and then waits on a message box: the archives before 4.1.0 have one
+            # runtimes/win-x64/native, and then waits on a message box: the archives before 4.1.0 have one (from 4.3
+            # there is no SDL DLL at all: SDL3 is inside libffaudio.dll)
             # (grep without -q: -q would stop strings with SIGPIPE, which pipefail reads as "not found")
             if strings -a "$root/bin/SDL2.dll" 2>/dev/null | grep -x 'SDL3.dll' > /dev/null; then
                 if [ "$require" = --require-all ]; then

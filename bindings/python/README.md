@@ -21,10 +21,9 @@ while True:
 
 ## Installing
 
-From 4.2, `pip install ffaudio` installs the bindings with ffaudio, FFmpeg (an LGPL build for playback) and soxr
-inside, for Windows x64, Linux x64 and arm64, and macOS (Intel 10.15+, Apple silicon 11+); on Windows and macOS SDL2
-too. On Linux SDL2 comes from the system (`libsdl2-2.0-0` on Debian/Ubuntu, `sdl2` on Arch/Fedora), and glibc 2.39
-or newer is needed (Ubuntu 24.04, Debian 13, Fedora 40). There is no source package: the wheels carry the release's
+From 4.2, `pip install ffaudio` installs the bindings with ffaudio, FFmpeg (an LGPL build for playback), soxr and
+(since 4.3, linked into libffaudio) SDL3 inside, for Windows x64, Linux x64 and arm64, and macOS (Intel 10.15+, Apple
+silicon 11+). Nothing else is needed; on Linux, glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40). There is no source package: the wheels carry the release's
 libraries.
 
 ## Finding the library
@@ -60,7 +59,7 @@ The names are the C names without `au_`. `ffaudio.h` and the other headers say w
 
 ```sh
 FFAUDIO_LIBRARY=build/libffaudio.so.4 FFAUDIO_LAYOUT=build/ffaudio_layout FFAUDIO_FIXTURES=build/fixtures \
-SDL_AUDIODRIVER=dummy python3 -m unittest discover -s bindings/python/tests
+SDL_AUDIO_DRIVER=dummy python3 -m unittest discover -s bindings/python/tests
 ```
 CTest runs them as `python_bindings`. The layout test compares every struct's size and every field's offset with what
 the C compiler says (`tests/layout.c`). Run `tests/make_layout.py` after changing a struct in `_native.py`.

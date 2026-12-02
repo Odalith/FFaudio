@@ -7,9 +7,10 @@ src=$(cd "$(dirname "$0")/../.." && pwd)
 lib=${1:?usage: check_symbols.sh <libffaudio.so|.dll> [--update]}
 list="$src/abi/ffaudio.symbols"
 case "$lib" in
-    *.dll) symbols=$(objdump -p "$lib" | awk '/\[Ordinal\/Name Pointer\] Table/ { on = 1; next } on && NF == 0 { on = 0 }
-                                               on { print $NF }' | grep '^au_' | sort) ;;
-    *)     symbols=$(nm -D --defined-only "$lib" | awk '$2 == "T" { print $3 }' | sort) ;;
+    *.dll)   symbols=$(objdump -p "$lib" | awk '/\[Ordinal\/Name Pointer\] Table/ { on = 1; next } on && NF == 0 { on = 0 }
+                                                 on && /\[ *[0-9]+\]/ { print $NF }' | tr -d '\r' | sort) ;;
+    *.dylib) symbols=$(nm -gU "$lib" | awk '$2 == "T" { sub(/^_/, "", $3); print $3 }' | sort) ;;
+    *)       symbols=$(nm -D --defined-only "$lib" | awk '$2 == "T" { print $3 }' | sort) ;;
 esac
 if [ "${2:-}" = --update ]; then
     mkdir -p "$src/abi"

@@ -31,6 +31,10 @@
   adding chunk lengths was rounded up): it now starts on the nearest frame however the audio is split.
 
 ### Changed
+- The release archives, the NuGet package and the PyPI wheels link SDL 3.4.20 into libffaudio (audio and events
+  only, its symbols hidden) instead of shipping SDL2 (Windows, macOS) or needing the system's SDL2 (Linux): nothing
+  is needed from the system any more, and an application's own SDL (2 or 3) can not clash with ffaudio's. On Linux,
+  audio goes through PipeWire, PulseAudio, ALSA, JACK or sndio, whichever the system has (loaded at run time).
 - Threads, locks, semaphores and clocks are ffaudio's own (`lib/threads.h`: pthreads; Win32's SRW locks, condition
   variables and semaphores on Windows) instead of SDL's. SDL is now used only for audio output. Nothing changes for
   applications, except that SDL's thread hints (`SDL_HINT_THREAD_STACK_SIZE` and the like) no longer apply to

@@ -1,6 +1,6 @@
 # ffaudio for .NET
 
-Bindings for [ffaudio](https://github.com/Odalith/FFaudio) 4: gapless and crossfaded music playback on FFmpeg and SDL2,
+Bindings for [ffaudio](https://github.com/Odalith/FFaudio) 4: gapless and crossfaded music playback on FFmpeg and SDL,
 with ReplayGain, filters, cue sheets, network streams, level meters and a spectrum. `net8.0` and newer; AOT and trimming
 safe (the native calls are source-generated).
 
@@ -35,10 +35,9 @@ dotnet add package Odalith.FFAudioSharp
 ```
 
 The package (4.1.0 and newer) has the native libraries for Windows x64, Linux x64 (and arm64 from 4.2), macOS on
-Intel (10.15 or newer) and macOS on Apple silicon (11 or newer): ffaudio, an LGPL build of FFmpeg trimmed for playback, soxr, and SDL2 on
-Windows and macOS. Nothing else to install, except on Linux: SDL2 (2.24 or newer) comes from the system
-(`libsdl2-2.0-0` on Debian/Ubuntu, `sdl2` on Arch/Fedora), and the libraries need glibc 2.39 or newer (Ubuntu 24.04,
-Debian 13, Fedora 40). The Apple silicon libraries are built and tested on GitHub's macOS runners, not yet on a real
+Intel (10.15 or newer) and macOS on Apple silicon (11 or newer): ffaudio (with SDL3 linked in, from 4.3), an LGPL build
+of FFmpeg trimmed for playback, and soxr. Nothing else to install; on Linux the libraries need glibc 2.39 or newer
+(Ubuntu 24.04, Debian 13, Fedora 40). The Apple silicon libraries are built and tested on GitHub's macOS runners, not yet on a real
 Mac.
 
 The libraries are the ones in the [release archives](https://github.com/Odalith/FFaudio/releases) of the same
@@ -109,7 +108,7 @@ PascalCase without `au_`.
 
 ```sh
 FFAUDIO_LIBRARY=build/libffaudio.so.4  FFAUDIO_LAYOUT=build/ffaudio_layout  FFAUDIO_FIXTURES=build/fixtures \
-SDL_AUDIODRIVER=dummy  dotnet test bindings/csharp/tests/FFAudioSharp.Tests -f net8.0
+SDL_AUDIO_DRIVER=dummy  dotnet test bindings/csharp/tests/FFAudioSharp.Tests -f net8.0
 ```
 
 CTest runs them as `csharp_bindings` when it finds a .NET SDK. The layout test compares every struct's size and every

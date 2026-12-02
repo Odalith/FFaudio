@@ -7,10 +7,11 @@
 #
 # Linux: libraries go to lib/; ffaudio, FFmpeg and soxr are linked with RUNPATH $ORIGIN (FFAUDIO_RELOCATABLE,
 #        build-deps.sh), copied system libraries get it with patchelf when they need other bundled libraries.
-#        SDL2 and the C library stay system dependencies. The result is checked with ldd.
+#        The C library stays a system dependency. The result is checked with ldd.
 #        Third-party licenses come from the Debian/Ubuntu package that owns each bundled library.
-# Windows (MSYS2): DLLs go to bin/, including SDL2 and the MinGW runtime; licenses from the owning MSYS2 package.
-# macOS: libraries go to lib/, SDL2 included (build-deps.sh builds it), all found through @rpath and @loader_path.
+# Windows (MSYS2): DLLs go to bin/, including the MinGW runtime; licenses from the owning MSYS2 package.
+# macOS: libraries go to lib/, all found through @rpath and @loader_path.
+# SDL3 is linked into libffaudio (build-deps.sh, FFAUDIO_SDL_STATIC): only its license comes along.
 #        Nothing is rewritten (that would break the code signatures arm64 needs); the result is checked with otool:
 #        every dependency is in the archive or part of macOS.
 set -euo pipefail
@@ -38,6 +39,9 @@ cp -a "$stage/." "$root/"
 cp -a "$deps/include" "$deps/lib" "$deps/share" "$root/"
 [ -d "$deps/bin" ] && cp -a "$deps/bin" "$root/"
 rm -rf "$root/lib/cmake/soxr" "$root/share/ffmpeg" "$root/share/doc" 2>/dev/null || true
+# SDL3 is inside libffaudio: its static library, headers and build files are not for applications
+rm -rf "$root/include/SDL3" "$root/lib/cmake/SDL3" "$root/lib/libSDL3.a" "$root/lib/libSDL3-static.a" \
+    "$root/lib/SDL3-static.lib" "$root/lib/pkgconfig/sdl3.pc" "$root/share/aclocal" 2>/dev/null || true
 
 # pkg-config files that work wherever the archive is unpacked
 for pc in "$root"/lib/pkgconfig/*.pc; do
@@ -58,11 +62,11 @@ cp "$src/readme.md" "$src/CHANGELOG.md" "$root/"
 bundled=()   # third-party libraries that were added, for the README
 
 if [ "$os" = linux ]; then
-    # Libraries every Linux system has, or that the application provides (SDL2: one copy per process)
+    # Libraries every Linux system has
     system_lib() {
         case "$1" in
             linux-vdso.so.*|ld-linux*.so.*|libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*) return 0 ;;
-            libgcc_s.so.*|libstdc++.so.*|libz.so.*|libSDL2-2.0.so.*) return 0 ;;
+            libgcc_s.so.*|libstdc++.so.*|libz.so.*) return 0 ;;
             libgnutls.so.*) return 0 ;;   # https; on practically every desktop Linux, kept up to date by the system
         esac
         return 1
@@ -171,11 +175,10 @@ else
         done
     }
     bundle_imports
-    # SDL2.dll comes from build-deps.sh. MSYS2's is sdl2-compat, which loads SDL3.dll at run time with a plain
-    # LoadLibrary (not next to itself) and shows a message box, waiting for a click, when that fails: it hung a .NET
-    # application using the NuGet package, whose DLLs are in runtimes/win-x64/native, not next to the executable
-    if [ -e "$root/bin/SDL2.dll" ] && strings -a "$root/bin/SDL2.dll" | grep -x 'SDL3.dll' > /dev/null; then
-        echo "error: bin/SDL2.dll is sdl2-compat (it loads SDL3.dll at run time): build SDL2 with build-deps.sh" >&2
+    # No SDL DLL: SDL3 is inside libffaudio.dll (MSYS2's SDL2.dll, sdl2-compat, once hung a NuGet application with a
+    # message box when it could not load SDL3.dll)
+    if ls "$root"/bin/SDL*.dll > /dev/null 2>&1; then
+        echo "error: an SDL DLL was bundled; SDL3 should be linked into libffaudio.dll" >&2
         exit 1
     fi
     # Libraries FFmpeg linked statically (MSYS2 has only a static libbs2b): their code is in the DLLs, so their
@@ -189,9 +192,9 @@ else
     rm -f "$root"/lib/*.def 2>/dev/null || true
 fi
 
-# SDL2 built by build-deps.sh (macOS, Windows), for the README
-if [ -e "$root/share/licenses/sdl2/LICENSE.txt" ]; then
-    bundled+=("$(head -1 "$root/share/licenses/sdl2/BUILD.txt" | cut -d' ' -f1-2) (zlib license)")
+# SDL3 built by build-deps.sh, inside libffaudio, for the README
+if [ -e "$root/share/licenses/sdl3/LICENSE.txt" ]; then
+    bundled+=("$(head -1 "$root/share/licenses/sdl3/BUILD.txt" | cut -d' ' -f1-2) (linked into libffaudio; zlib license)")
 fi
 
 # What is inside and under which terms
@@ -212,11 +215,11 @@ fi
         echo "  lib/pkgconfig       pkg-config files: PKG_CONFIG_PATH=<here>/lib/pkgconfig pkg-config --cflags --libs ffaudio"
         echo "  lib/cmake/ffaudio   find_package(ffaudio) with CMAKE_PREFIX_PATH=<here>, target ffaudio::ffaudio"
         echo
-        echo "Needs SDL2 (2.24 or newer) from the system, e.g. libsdl2-2.0-0 on Debian/Ubuntu, sdl2 on Arch/Fedora."
+        echo "Audio goes through PipeWire, PulseAudio, ALSA, JACK or sndio, whichever the system has (loaded at run time)."
         echo "https streams need GnuTLS from the system (libgnutls30 on Debian/Ubuntu, gnutls elsewhere)."
         echo "Built on Ubuntu 24.04: needs glibc 2.39 or newer."
     elif [ "$os" = macos ]; then
-        echo "  lib/                libffaudio.dylib and every library it needs (FFmpeg, soxr, SDL2), found through"
+        echo "  lib/                libffaudio.dylib and every library it needs (FFmpeg, soxr), found through"
         echo "                      @rpath: link with -Wl,-rpath,<here>/lib, or put them next to your executable"
         echo "  lib/pkgconfig       pkg-config files: PKG_CONFIG_PATH=<here>/lib/pkgconfig pkg-config --cflags --libs ffaudio"
         echo "  lib/cmake/ffaudio   find_package(ffaudio) with CMAKE_PREFIX_PATH=<here>, target ffaudio::ffaudio"
@@ -228,7 +231,7 @@ fi
             echo "Apple silicon (arm64): built and tested on GitHub's macOS runners, not yet on a real Mac."
         fi
     else
-        echo "  bin/                libffaudio.dll and every DLL it needs (FFmpeg, soxr, SDL2, MinGW runtime)"
+        echo "  bin/                libffaudio.dll and every DLL it needs (FFmpeg, soxr, MinGW runtime)"
         echo "  lib/                import libraries (.dll.a) for MinGW; pkg-config and CMake files as on Linux"
         echo
         echo "Built with MSYS2 UCRT64 (GCC). Ship the DLLs from bin/ next to your executable."
@@ -240,9 +243,9 @@ fi
     for b in ${bundled[@]+"${bundled[@]}"}; do echo "  $b - see share/licenses"; done   # (bash 3.2: empty arrays and set -u)
     echo
     echo "Source code"
-    echo "  The FFmpeg and soxr source tarballs these libraries were built from are attached to the same release"
-    echo "  as this archive; scripts/build-deps.sh in the ffaudio repository rebuilds them. You may replace the"
-    echo "  bundled LGPL libraries with compatible builds of your own."
+    echo "  The FFmpeg, soxr and SDL3 source tarballs these libraries were built from are attached to the same"
+    echo "  release as this archive; scripts/build-deps.sh in the ffaudio repository rebuilds them. You may replace"
+    echo "  the bundled LGPL libraries with compatible builds of your own."
 } > "$root/README.txt"
 
 cd "$out"

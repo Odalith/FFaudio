@@ -46,6 +46,7 @@ cmake -S "SDL3-$SDL3_VERSION" -B sdl3-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_I
 grep "Audio drivers:" sdl3-configure.log | sed 's/^-- */SDL3: /' || true
 cmake --build sdl3-build --parallel "$jobs" > sdl3-build.log 2>&1 || { tail -40 sdl3-build.log; exit 1; }
 cmake --install sdl3-build > sdl3-install.log 2>&1 || { tail -20 sdl3-install.log; exit 1; }   # (ranlib warns about empty objects)
+rm -rf "$prefix/share/licenses/SDL3"   # SDL's own copy (the same folder as ours where names ignore case)
 mkdir -p "$prefix/share/licenses/sdl3"
 cp "SDL3-$SDL3_VERSION/LICENSE.txt" "$prefix/share/licenses/sdl3/"
 echo "SDL3 $SDL3_VERSION ($tarball, sha256 $SDL3_SHA256), static, audio and events only; linked into libffaudio" \

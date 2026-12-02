@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ffaudio"
 version = "4.3.0"
-description = "Python bindings (ctypes) for ffaudio, the music playback library on FFmpeg and SDL2"
+description = "Python bindings (ctypes) for ffaudio, the music playback library on FFmpeg and SDL"
 readme = "README.md"
 license = { text = "LGPL-2.1-or-later" }
 requires-python = ">=3.9"

@@ -139,17 +139,13 @@ jobs:
           name: wheels
           path: wheels
 
-      # As for the release archive, SDL2 is a system library on Linux
-      - name: SDL2
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-2.0-0
-
       # Installed from the folder as pip would from PyPI (it picks the wheel by its tag), then tested from outside
       # the source tree, so the installed package is the one imported
       - name: Smoke test
         shell: bash
         env:
           SDL_AUDIODRIVER: dummy
+          SDL_AUDIO_DRIVER: dummy
         run: |
           if ! ls wheels/*-${{ matrix.tag }}.whl > /dev/null 2>&1; then
             echo "::notice::No ${{ matrix.tag }} wheel: the release has no archive for it"

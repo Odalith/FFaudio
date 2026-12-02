@@ -18,10 +18,11 @@
 # Usage: scripts/build-deps.sh <install-prefix> [work-dir]
 # The source tarballs are kept in the work dir (default ./deps-build); releases attach them.
 # Environment: JOBS (default: all cores), EXTRA_CONFIGURE (more FFmpeg configure options)
-# macOS and Windows also get SDL2 (2.x, zlib license): macOS has none to rely on, and MSYS2's SDL2.dll is
-# sdl2-compat, which loads SDL3.dll at run time with a plain LoadLibrary and shows a message box (waiting for a click)
-# when that is not next to the executable, as in a NuGet package's runtimes/win-x64/native. Libraries on macOS find
-# each other through @rpath (install names) and @loader_path; MACOSX_DEPLOYMENT_TARGET sets the oldest macOS they run on.
+# SDL3 (zlib license), on every platform: static, audio and events only, linked into libffaudio with its symbols
+# hidden (scripts/build-sdl3.sh; ffaudio's FFAUDIO_SDL_STATIC). A private SDL: no SDL library to ship or to share with
+# an application (which, linking SDL2, could capture a shared SDL3's calls on Linux), nothing from the system needed.
+# Libraries on macOS find each other through @rpath (install names) and @loader_path; MACOSX_DEPLOYMENT_TARGET sets
+# the oldest macOS they run on.
 #
 # Needs: curl, tar, a C compiler, make, cmake, pkg-config, nasm (x86); libbs2b and (Linux) GnuTLS development files
 # are optional: without GnuTLS there is no https on Linux. On macOS neither is used (a library from Homebrew would
@@ -36,9 +37,6 @@ SOXR_SHA256=b111c15fdc8c029989330ff559184198c161100a59312f5dc19ddeb9b5a15889
 # systems do not always install it (MSYS2's static libbs2b has none)
 BS2B_VERSION=3.1.0
 BS2B_SHA256=6aaafd81aae3898ee40148dd1349aab348db9bfae9767d0e66e0b07ddd4b2528
-# macOS only
-SDL2_VERSION=2.32.10
-SDL2_SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
 
 prefix="${1:?usage: build-deps.sh <install-prefix> [work-dir]}"
 work="${2:-$PWD/deps-build}"
@@ -142,24 +140,10 @@ echo "soxr $SOXR_VERSION ($soxr_tarball, sha256 $SOXR_SHA256), built without Ope
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
 #+-----------------------------------------------------+
-#| SDL2 (macOS, Windows)                               |
+#| SDL3 (static, linked into libffaudio)               |
 #+-----------------------------------------------------+
 
-if [ $macos = 1 ] || [ $windows = 1 ]; then
-    sdl_tarball="SDL2-$SDL2_VERSION.tar.gz"
-    fetch "$sdl_tarball" "$SDL2_SHA256" "https://github.com/libsdl-org/SDL/releases/download/release-$SDL2_VERSION/$sdl_tarball"
-    rm -rf "SDL2-$SDL2_VERSION" sdl2-build
-    tar xf "$sdl_tarball"
-    cmake -S "SDL2-$SDL2_VERSION" -B sdl2-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
-        -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF $( [ $macos = 1 ] && echo "-DCMAKE_INSTALL_NAME_DIR=@rpath" ) \
-        ${CMAKE_GENERATOR:+-G "$CMAKE_GENERATOR"}
-    cmake --build sdl2-build --parallel "$jobs"
-    cmake --install sdl2-build
-    rm -f "$prefix/bin/sdl2-config"   # a script with this machine's paths in it
-    mkdir -p "$prefix/share/licenses/sdl2"
-    cp "SDL2-$SDL2_VERSION/LICENSE.txt" "$prefix/share/licenses/sdl2/"
-    echo "SDL2 $SDL2_VERSION ($sdl_tarball, sha256 $SDL2_SHA256)" > "$prefix/share/licenses/sdl2/BUILD.txt"
-fi
+JOBS="$jobs" "$here/build-sdl3.sh" "$prefix" "$work"
 
 #+-----------------------------------------------------+
 #| FFmpeg                                              |

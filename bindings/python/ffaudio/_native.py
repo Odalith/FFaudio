@@ -53,7 +53,7 @@ def _load():
             continue
         try:
             if sys.platform == "win32" and os.path.isabs(path):
-                # The DLLs it needs (FFmpeg, SDL2, the MinGW runtime) are next to it in a release archive
+                # The DLLs it needs (FFmpeg, soxr, the MinGW runtime) are next to it in a release archive
                 os.add_dll_directory(os.path.dirname(path))
             return ctypes.CDLL(path)
         except OSError as e:
@@ -65,10 +65,7 @@ def _load():
                 except OSError:
                     pass
             errors.append(f"{path}: {e}")
-    hint = ("\n(on Linux, ffaudio needs the system's SDL2: libsdl2-2.0-0 on Debian/Ubuntu, sdl2 on Arch/Fedora)"
-            if sys.platform.startswith("linux") else "")
-    raise ImportError("libffaudio (version 4) not found; set FFAUDIO_LIBRARY to its path\n  " + "\n  ".join(errors)
-                      + hint)
+    raise ImportError("libffaudio (version 4) not found; set FFAUDIO_LIBRARY to its path\n  " + "\n  ".join(errors))
 
 
 lib = _load()

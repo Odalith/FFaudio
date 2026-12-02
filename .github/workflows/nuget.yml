@@ -148,16 +148,12 @@ jobs:
           name: nupkg
           path: nupkg
 
-      # As for the release archive, SDL2 is a system library on Linux
-      - name: SDL2
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-2.0-0
-
       # A fresh application restores the package from a folder, with the native libraries from its runtimes/<rid>
       - name: Smoke test
         shell: bash
         env:
           SDL_AUDIODRIVER: dummy
+          SDL_AUDIO_DRIVER: dummy
         run: |
           # (grep without -q: -q would stop unzip with SIGPIPE, and bash -o pipefail read that as "not there")
           if ! unzip -l nupkg/*.nupkg | grep "runtimes/${{ matrix.rid }}/native/" > /dev/null; then

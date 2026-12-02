@@ -9,8 +9,8 @@ each other by, and licenses/<rid>/. Each platform there becomes a wheel tagged p
 ctypes, so any Python 3.9+): the package from bindings/python/ffaudio, the libraries in ffaudio/_libs (where
 _native.py looks first), the licenses in ffaudio/_libs/licenses. The version is pyproject.toml's unless given.
 
-The Linux wheels need the system's SDL2, as the release archives do; their glibc floor is the build's (Ubuntu
-24.04: 2.39), hence manylinux_2_39. Written with zipfile: a wheel is a zip with a .dist-info folder, and building it
+Nothing comes from the system (SDL3 is linked into libffaudio since 4.3); the Linux wheels' glibc floor is the
+build's (Ubuntu 24.04: 2.39), hence manylinux_2_39. Written with zipfile: a wheel is a zip with a .dist-info folder, and building it
 this way needs nothing installed.
 """
 import base64
@@ -47,7 +47,7 @@ def metadata(version: str) -> str:
         "Metadata-Version: 2.1",
         "Name: ffaudio",
         f"Version: {version}",
-        "Summary: Python bindings (ctypes) for ffaudio, the music playback library on FFmpeg and SDL2",
+        "Summary: Python bindings (ctypes) for ffaudio, the music playback library on FFmpeg and SDL",
         "Home-page: https://github.com/Odalith/ffAudio",
         "License: LGPL-2.1-or-later",
         "Requires-Python: >=3.9",
