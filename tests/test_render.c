@@ -119,8 +119,8 @@ static void test_format_from_render(void) {
         st = tc_status();
     }
     CHECK(st.sample_rate == 44100 && st.channels == 6);
-    const TcEvents e = tc_snapshot();
-    CHECK(e.device >= 2);
+    // Its AU_EVENT_DEVICE comes after the status shows the new format (chaos delays once showed the gap)
+    CHECK(TC_WAIT_FIELD(device, 2, 3000));
     au_shutdown();
 }
 
@@ -246,7 +246,7 @@ static void test_offline_seek_and_position(void) {
 /* ---------- real time ---------- */
 
 typedef struct Holder {
-    FfAtomic started, result;
+    FfAtomic started, result, done;
 } Holder;
 
 // More than the whole 6 s file: the call can only return at the stream's end (over 10 s away at under half speed)
@@ -258,6 +258,7 @@ static int offline_waits(void *arg) {
     float *buf = malloc(sizeof(float) * FRAMES * CH);
     ffa_store(&h->started, 1);
     ffa_store(&h->result, buf ? au_render_offline(buf, FRAMES, CH, RATE) : AU_ERR_NO_MEMORY);
+    ffa_store(&h->done, 1);
     free(buf);
     return 0;
 }
@@ -269,32 +270,53 @@ static void test_realtime_never_waits(void) {
     REQUIRE(ts_start(&srv, tc_fixture_dir));
     char url[256];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/files/long_6s.flac?bps=6000", srv.port);   // 82 kB for 6 s: under half speed
+    const bool was_verbose = tc_verbose;
+    tc_verbose = true;   // the track's events and warnings: what a slow machine did differently shows in the log
     REQUIRE(init_app(tc_event_cb) == AU_OK);
     au_play(url, NULL);
     float buf[480 * CH];
     double worst = 0;
     int audible_calls = 0;
-    for (int i = 0; i < 300; i++) {             // 3 s of 10 ms renders, the stream stalls early on
+    // 10 ms renders, every 10 ms for the first 3 s, then faster than real time until the track has played and run dry
+    // mid-file (the stream arrives at under half speed): buffering, the state in which macOS runners (slow timers,
+    // so playback outran the download) once found au_render_offline() returning at once
+    int calls = 0, silent_run = 0;
+    const double t_start = ffa_now_seconds();
+    while (ffa_now_seconds() - t_start < 20.0 &&
+           (ffa_now_seconds() - t_start < 3.0 || audible_calls < 20 || silent_run < 20)) {
         const double t0 = ffa_now_seconds();
         CHECK(au_render(buf, 480, CH, RATE) == 480);
         worst = fmax(worst, ffa_now_seconds() - t0);
-        if (fabsf(buf[0]) > 1e-3f || fabsf(buf[400]) > 1e-3f) audible_calls++;
-        tc_sleep_ms(10);
+        const bool audible = fabsf(buf[0]) > 1e-3f || fabsf(buf[400]) > 1e-3f;
+        audible_calls += audible;
+        silent_run = audible ? 0 : silent_run + 1;
+        calls++;
+        tc_sleep_ms(ffa_now_seconds() - t_start < 3.0 ? 10 : 1);
     }
-    printf("   slowest render %.2f ms, %d of 300 with audio\n", worst * 1000.0, audible_calls);
+    printf("   slowest render %.2f ms, %d of %d with audio, then %d silent\n", worst * 1000.0, audible_calls, calls,
+           silent_run);
+    CHECK(audible_calls >= 20 && audible_calls < 400 && silent_run >= 20);   // played, then ran dry before its end
+    AuStatus st;
+    au_get_status(&st);
+    printf("   status: handle %d, buffering %d, position %.2f s\n", (int)st.handle, st.buffering, st.position);
+    CHECK(st.handle != 0);
     CHECK(worst < 0.05);   // a stalled read would take seconds
 
     // Offline waits for the stalled stream; a second renderer is refused meanwhile
-    Holder h = {{0}, {0}};
+    Holder h = {{0}, {0}, {0}};
     FfThread *t = ffa_thread_create(offline_waits, "offline", &h);
     REQUIRE(t);
     while (!ffa_load(&h.started)) tc_sleep_ms(1);
     tc_sleep_ms(200);
     CHECK(au_render(buf, 480, CH, RATE) == AU_ERR_WRONG_THREAD);
+    const bool still_waiting = !ffa_load(&h.done);
     au_stop();                                   // ends its wait: nothing plays
     ffa_thread_join(t);
+    printf("   offline render: %s, returned %d\n", still_waiting ? "waited" : "had returned", (int)ffa_load(&h.result));
+    CHECK(still_waiting);
     CHECK(ffa_load(&h.result) >= 0);
     au_shutdown();
+    tc_verbose = was_verbose;
     ts_stop(&srv);
 }
 
