@@ -15,6 +15,8 @@
 ### Development
 - Tests no longer link SDL: they use ffaudio's thread layer (`tests/tc_platform.h`), checked by `tests/test_threads.c`.
   The test that the application's SDL events stay in SDL's queue moved to `tests/test_sdl_events.c`.
+- The mixer (`lib/mixer.c`) is separate from the audio device: outputs are backends behind a small internal table
+  (`lib/output.h`; the SDL2 device is `lib/output_sdl2.c`), which the application output and SDL3 build on.
 - Mutexes are not recursive any more (SDL's were): builds with checked locks (Debug, sanitizers, chaos) abort on a
   relock, and `scripts/dev/lock_scan.py` reports a lock taken again through a call (exit status 1).
 

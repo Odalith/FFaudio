@@ -1701,7 +1701,7 @@ end:
 }
 
 //+-----------------------------------------------------+
-//| Mixer side (SDL callback)                           |
+//| Mixer side (audio callback)                           |
 //+-----------------------------------------------------+
 
 StreamMeta *track_take_stream_meta(TrackState *t, const double position) {

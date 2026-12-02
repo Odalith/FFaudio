@@ -25,7 +25,7 @@
  *
  * Every public function that changes playback posts a message to the control thread and returns.
  * The control thread is the only place where tracks are created, moved between mixer slots
- * (together with the SDL callback, both under the device lock) and destroyed, and it is the only
+ * (together with the audio callback, both under the device lock) and destroyed, and it is the only
  * thread that calls user callbacks. Callbacks are dispatched after a message has been fully
  * handled, so calling the API from a callback is safe: it just queues another message.
  */
@@ -378,7 +378,7 @@ static void destroy_ended_tracks(AudioPlayer *ap) {
     for (int i = ap->n_tracks - 1; i >= 0; i--) {
         TrackState *t = ap->tracks[i];
         if (!t->ended) continue;
-        lock_mixer(ap); // the SDL callback moves tracks out of its slots
+        lock_mixer(ap); // the audio callback moves tracks out of its slots
         const bool in_mixer = mixer_has_track(&ap->mixer, t);
         unlock_mixer(ap);
         if (in_mixer) continue;
@@ -409,8 +409,9 @@ static void destroy_ended_tracks(AudioPlayer *ap) {
 //| Mixer slot helpers (control thread)                 |
 //+-----------------------------------------------------+
 
-static void lock_mixer(AudioPlayer *ap) { if (ap->device_id) SDL_LockAudioDevice(ap->device_id); }
-static void unlock_mixer(AudioPlayer *ap) { if (ap->device_id) SDL_UnlockAudioDevice(ap->device_id); }
+// The output's lock: the device callback (the mixer) runs under it. A no-op while no output is open.
+static void lock_mixer(AudioPlayer *ap) { ap->output->lock(ap); }
+static void unlock_mixer(AudioPlayer *ap) { ap->output->unlock(ap); }
 
 static void remove_from_mixer(AudioPlayer *ap, TrackState *t) {
     CHAOS("remove_from_mixer");
@@ -740,7 +741,7 @@ static int reopen_output(AudioPlayer *ap, const bool use_default, const char *na
     CHAOS("reopen_output");
     Mixer *m = &ap->mixer;
     const int old_rate = m->rate, old_channels = m->channels;
-    const bool had_device = ap->device_id != 0;
+    const bool had_device = ap->device_open;
 
     lock_mixer(ap);
     TrackState *cur = m->current, *next = m->next;
@@ -837,7 +838,7 @@ void ff_request_tap(AudioPlayer *ap) {
 static int cmd_configure_device(AudioPlayer *ap, const Msg *msg) {
     CHAOS("cmd_configure_device");
     const bool use_default = !msg->str;
-    if (ap->device_id) {
+    if (ap->device_open) {
         if (use_default && ap->use_default_device)
             return AU_ERR_NOTHING_TO_DO;
         if (!use_default && !ap->use_default_device && ap->audio_device_name &&
@@ -850,7 +851,7 @@ static int cmd_configure_device(AudioPlayer *ap, const Msg *msg) {
     ap->audio_device_index = -1;
     if (!use_default && !(ap->audio_device_name = av_strdup(msg->str)))
         return AU_ERR_NO_MEMORY;
-    if (!ap->device_id) return AU_OK; // only recorded: the device opens when it is needed (ensure_device())
+    if (!ap->device_open) return AU_OK; // only recorded: the device opens when it is needed (ensure_device())
 
     return reopen_output(ap, use_default, ap->audio_device_name, ap->audio_device_index);
 }
@@ -863,11 +864,11 @@ static bool valid_output_format(const int channels, const int rate) {
 static int cmd_set_output_format(AudioPlayer *ap, const Msg *msg) {
     CHAOS("cmd_set_output_format");
     const int channels = (int)msg->i64, rate = (int)msg->d;
-    if (ap->device_id && channels == ap->output_channels && rate == ap->output_sample_rate)
+    if (ap->device_open && channels == ap->output_channels && rate == ap->output_sample_rate)
         return AU_ERR_NOTHING_TO_DO;
     ap->output_channels = channels;
     ap->output_sample_rate = rate;
-    if (!ap->device_id) return AU_OK; // only recorded, as the device
+    if (!ap->device_open) return AU_OK; // only recorded, as the device
     return reopen_output(ap, ap->use_default_device, ap->audio_device_name, ap->audio_device_index);
 }
 
@@ -876,7 +877,7 @@ static int cmd_set_output_format(AudioPlayer *ap, const Msg *msg) {
 // (ensure_convert_graph()). AU_EVENT_DEVICE reports an open.
 static int ensure_device(AudioPlayer *ap) {
     CHAOS("ensure_device");
-    if (ap->device_id) return AU_OK;
+    if (ap->device_open) return AU_OK;
     return reopen_output(ap, ap->use_default_device, ap->audio_device_name, ap->audio_device_index);
 }
 
@@ -1085,20 +1086,40 @@ static void free_device_list(char **list, const int n) {
     av_free(list);
 }
 
+// The output devices' names, as the backend lists them
+typedef struct NameList {
+    char **names;
+    int n, cap;
+    bool failed;
+} NameList;
+
+static void name_list_add(void *ctx, const char *name) {
+    NameList *l = ctx;
+    if (l->failed) return;
+    if (l->n == l->cap) {
+        const int cap = l->cap ? l->cap * 2 : 8;
+        char **grown = av_realloc_array(l->names, (size_t)cap, sizeof(char *));
+        if (!grown) { l->failed = true; return; }
+        l->names = grown;
+        l->cap = cap;
+    }
+    if (!(l->names[l->n] = av_strdup(name))) { l->failed = true; return; }
+    l->n++;
+}
+
 // Compare the output devices with the last known list; notify the application when they differ.
 // Comparing (instead of trusting the events) also ignores the "added" events SDL sends for every
 // device at start-up.
 static void check_device_list(AudioPlayer *ap) {
     CHAOS("check_device_list");
     ap->devices_checked_at = ffa_ticks_ms();
-    const int n = SDL_GetNumAudioDevices(0);
-    if (n < 0) return;
-    char **list = n ? av_calloc(n, sizeof(char *)) : NULL;
-    if (n && !list) return;
-    for (int i = 0; i < n; i++) {
-        const char *name = SDL_GetAudioDeviceName(i, 0);
-        list[i] = av_strdup(name ? name : "");
+    NameList l = {0};
+    if (ap->output->list_devices(name_list_add, &l) < 0 || l.failed) {
+        free_device_list(l.names, l.n);
+        return;
     }
+    const int n = l.n;
+    char **list = l.names;
 
     bool same = n == ap->n_known_devices;
     for (int i = 0; same && i < n; i++)
@@ -1119,20 +1140,6 @@ static void check_device_list(AudioPlayer *ap) {
     }
 }
 
-// SDL calls this for every event added to its queue, on the thread that adds it. It only looks: the events stay in
-// the queue for the application (taking them used to swallow the keyboard, mouse and window events of applications
-// that also use SDL).
-static int SDLCALL device_event_watch(void *userdata, SDL_Event *e) {
-    CHAOS("device_event_watch");
-    AudioPlayer *ap = userdata;
-    if ((e->type == SDL_AUDIODEVICEADDED || e->type == SDL_AUDIODEVICEREMOVED) && !e->adevice.iscapture) {
-        ffa_store(&ap->device_events, 1);
-        const int open = ffa_load(&ap->open_device);
-        if (e->type == SDL_AUDIODEVICEREMOVED && open && e->adevice.which == (Uint32)open)
-            ffa_store(&ap->open_device_lost, 1);
-    }
-    return 1;
-}
 
 static void housekeeping(AudioPlayer *ap) {
     CHAOS("housekeeping");
@@ -1176,12 +1183,10 @@ static void housekeeping(AudioPlayer *ap) {
     const uint64_t now = ffa_ticks_ms();
     for (int i = 0; i < ap->n_tracks; i++) report_buffering(ap->tracks[i], now);
 
-    // Devices coming and going, as seen by device_event_watch. SDL3 (under sdl2-compat) only delivers device events
-    // while the queue is pumped: an application with SDL video does that itself, on the thread SDL requires for
-    // video, so it is only done here without video.
-    if (!SDL_WasInit(SDL_INIT_VIDEO)) SDL_PumpEvents();
-    const bool check_devices = ffa_exchange(&ap->device_events, 0) != 0;
-    if (ffa_exchange(&ap->open_device_lost, 0) && ap->device_id) {
+    // Devices coming and going, as the backend saw them
+    const int device_news = ap->output->poll(ap);
+    const bool check_devices = (device_news & OUTPUT_DEVICES_CHANGED) != 0;
+    if ((device_news & OUTPUT_DEVICE_LOST) && ap->device_open) {
         ff_log(AU_LOG_WARNING, "Audio device removed, switching to the default device");
         ap->use_default_device = true;
         av_freep(&ap->audio_device_name);
@@ -1330,6 +1335,7 @@ static int control_thread(void *arg) {
     notes.n = notes.cap = 0;
     finish_sync(shutdown_msg);
     msg_free(shutdown_msg);
+    ap->output->thread_done();   // after the last backend call (shutdown_tracks() closed the device)
     return 0;
 }
 
@@ -1383,6 +1389,8 @@ int au_init(const char *app_name, const AuEventFn on_event, void *user_data) {
 
     AudioPlayer *ap = av_mallocz(sizeof(AudioPlayer));
     if (!ap) return AU_ERR_NO_MEMORY;
+    int fail_code = AU_ERR_SDL;
+    ap->output = &output_sdl2;   // first: lock_mixer() goes through it (a no-op until a device is open)
     ap->saved_log_level = av_log_get_level();
 
     // The defaults of the settings: each has a setter
@@ -1423,25 +1431,11 @@ int au_init(const char *app_name, const AuEventFn on_event, void *user_data) {
     // until then has nothing to undo but this
     av_log_set_level(AV_LOG_ERROR);
 
-    // A library must not take over the host's Ctrl-C / SIGTERM handling
-    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-    /* Try to work around an occasional ALSA buffer underflow issue when the
-     * period size is NPOT due to ALSA resampling by forcing the buffer size. */
-    if (!SDL_getenv("SDL_AUDIO_ALSA_SET_BUFFER_SIZE"))
-        SDL_setenv("SDL_AUDIO_ALSA_SET_BUFFER_SIZE", "1", 1);
-    if (app_name) {
-        SDL_SetHint(SDL_HINT_APP_NAME, app_name);
-        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_NAME, app_name);
-        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_APP_NAME, app_name);
-    }
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "music");
-    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
-
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO | SDL_INIT_EVENTS) != 0) {
-        early_log(on_event, user_data, SDL_GetError());
+    char why[256] = "";
+    if ((fail_code = ap->output->init(ap, app_name, why, sizeof(why))) < 0) {
+        early_log(on_event, user_data, why[0] ? why : au_result_string(fail_code));
         goto fail_sync;
     }
-    SDL_AddEventWatch(device_event_watch, ap);
 
     ap->use_soxr = filtergraph_soxr_available();
     // Filter graphs run audio in small chunks; FFmpeg's default (a thread pool per graph, one thread per core) gave
@@ -1460,22 +1454,23 @@ int au_init(const char *app_name, const AuEventFn on_event, void *user_data) {
         audio_player = NULL;
         ffa_mutex_unlock(lock);
         avformat_network_deinit(); // a cache update's message, if one came meanwhile, is freed with the player
-        SDL_DelEventWatch(device_event_watch, ap);
-        SDL_QuitSubSystem(SDL_INIT_AUDIO | SDL_INIT_EVENTS);
+        ap->output->quit(ap);
+        fail_code = AU_ERR_SDL;
         goto fail_sync;
     }
     ffa_sem_wait(ap->started_sem); // control_thread_id is set
     av_log_set_callback(ffmpeg_log);   // FFmpeg's messages come as AU_EVENT_LOG (until au_shutdown())
     // No device yet: the first track (or au_open_device()) opens it, with the settings made until then
 
-    ff_log(AU_LOG_INFO, "ffaudio %s initialized (audio driver: %s, resampler: %s)", au_get_version(),
-           SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", ap->use_soxr ? "soxr" : "swr");
+    const char *driver = ap->output->driver();
+    ff_log(AU_LOG_INFO, "ffaudio %s initialized (output: %s, audio driver: %s, resampler: %s)", au_get_version(),
+           ap->output->name, driver ? driver : "none", ap->use_soxr ? "soxr" : "swr");
     return AU_OK;
 
 fail_sync:
     av_log_set_level(ap->saved_log_level);
     player_free(ap);
-    return AU_ERR_SDL;
+    return fail_code;
 }
 
 int au_shutdown(void) {
@@ -1499,7 +1494,7 @@ int au_shutdown(void) {
     }
     ffa_sem_destroy(done);
     ffa_thread_join(ap->control_thread);
-    SDL_DelEventWatch(device_event_watch, ap); // returns once a watch call in progress has finished
+    ap->output->quit(ap);   // the device watch has returned (it may look at the player)
 
     av_log_set_callback(av_log_default_callback); // the player's threads have ended (other threads: see ff_log())
     // The level au_init() found, unless the application chose another one meanwhile
@@ -1511,7 +1506,6 @@ int au_shutdown(void) {
     player_free(ap);
 
     avformat_network_deinit();
-    SDL_QuitSubSystem(SDL_INIT_AUDIO | SDL_INIT_EVENTS);
     events_close();
     return AU_OK;
 }
@@ -1542,21 +1536,23 @@ char **au_list_devices(int *count) {
     if (count) *count = 0;
     if (!count || !audio_player) return NULL;
 
-    const int n = SDL_GetNumAudioDevices(0);
-    if (n <= 0) return NULL;
-
-    char **devices = calloc((size_t)n, sizeof(char *));
-    if (!devices) return NULL;
-
-    for (int i = 0; i < n; i++) {
-        const char *name = SDL_GetAudioDeviceName(i, 0);
-        if (!name || !(devices[i] = strdup(name))) {
+    NameList l = {0};
+    if (audio_player->output->list_devices(name_list_add, &l) <= 0 || l.failed) {
+        free_device_list(l.names, l.n);
+        return NULL;
+    }
+    // Freed with free() (au_free_devices()), not av_free()
+    char **devices = calloc((size_t)l.n, sizeof(char *));
+    for (int i = 0; devices && i < l.n; i++) {
+        if (!(devices[i] = strdup(l.names[i]))) {
             for (int j = 0; j < i; j++) free(devices[j]);
             free(devices);
-            return NULL;
+            devices = NULL;
         }
     }
-    *count = n;
+    const int n = l.n;
+    free_device_list(l.names, l.n);
+    if (devices) *count = n;
     return devices;
 }
 
@@ -1933,15 +1929,17 @@ static StatusSnapshot read_status(AudioPlayer *ap) {
     return s;
 }
 
-// The position as heard: the snapshot has the last sample handed to SDL, which plays a buffer or two later
+// The position as heard: the snapshot has the last sample rendered, whose block plays during the next period and is
+// heard `latency` later (SDL: one more period). Between renders the position moves on with the wall clock.
 static double audible_position(const StatusSnapshot *s) {
     if (!s->handle || s->position < 0) return -1;
     if (!s->advancing) return s->position;
     const double period = s->period;
+    const double speed = s->speed > 0 ? s->speed : 1.0;
+    if (!s->interpolate) return FFMAX(0.0, s->position - s->latency * speed);
     const double now = ffa_now_seconds();
     const double elapsed = FFMIN(FFMAX(now - s->callback_time, 0.0), period);
-    const double speed = s->speed > 0 ? s->speed : 1.0;
-    return FFMAX(0.0, s->position + (elapsed - 2 * period) * speed);
+    return FFMAX(0.0, s->position + (elapsed - period - s->latency) * speed);
 }
 
 void au_get_status(AuStatus *out) {

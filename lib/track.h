@@ -69,18 +69,18 @@ int track_queue_filter_command(TrackState *t, const char *target, const char *cm
 // at the start of that part, so the track ends at this position.
 double track_duration(TrackState *t);
 
-// SDL callback: the track has started, or can start now (enough decoded, or all of it). track_pull() gives nothing
+// audio callback: the track has started, or can start now (enough decoded, or all of it). track_pull() gives nothing
 // before this is true.
 bool track_ready(TrackState *t, int rate, int channels);
 
-// SDL callback: copy up to `frames` interleaved float frames into dst without blocking.
+// audio callback: copy up to `frames` interleaved float frames into dst without blocking.
 // *eos is set when the track has delivered all of its audio. *looped is set when playback wrapped around.
 int track_pull(TrackState *t, float *dst, int frames, int rate, int channels, bool *eos, bool *looped);
 
-// SDL callback: whether decoded audio is waiting to be played
+// audio callback: whether decoded audio is waiting to be played
 bool track_has_audio(TrackState *t, int rate, int channels);
 
-// SDL callback: drop audio the mixer can not play (from before a seek, or for another output format)
+// audio callback: drop audio the mixer can not play (from before a seek, or for another output format)
 void track_drop_stale(TrackState *t, int rate, int channels);
 
 // Ring storage pool (AudioPlayer.ring_pool): give a buffer back, or free all at shutdown

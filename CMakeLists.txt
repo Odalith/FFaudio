@@ -125,6 +125,8 @@ add_library(ffaudio SHARED
         lib/track.h
         lib/output.c
         lib/output.h
+        lib/mixer.c
+        lib/output_sdl2.c
         lib/filtergraph.c
         lib/filtergraph.h
         lib/packet_queue_utils.c
@@ -403,7 +405,7 @@ if(FFAUDIO_BUILD_TESTS)
             set(FFAUDIO_RACES
                     "registration@registration@create_track: worker started=100000"
                     "failed_track_mixer_first@failed_track@eos stored, failure not posted=200000"
-                    "failed_track_failure_first@failed_track@sdl_audio_callback=20000"
+                    "failed_track_failure_first@failed_track@mixer_render=20000"
                     "pause_after_queue@pause_after_queue@cmd_set_next=100000"
                     "play_then_queue@play_then_queue@au_queue=20000|ensure_device=200000"
                 "opened_before_started@opened_before_started@control_thread woke=300000")

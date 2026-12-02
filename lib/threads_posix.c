@@ -186,11 +186,13 @@ FfSem *ffa_sem_create(const unsigned initial) {
     FfSem *s = malloc(sizeof(*s));
     if (!s) return NULL;
 #ifdef __APPLE__
-    s->s = dispatch_semaphore_create((long)initial);
+    // Created at 0 and signalled up: libdispatch traps when a semaphore is released below the count it was made with
+    s->s = dispatch_semaphore_create(0);
     if (!s->s) {
         free(s);
         return NULL;
     }
+    for (unsigned i = 0; i < initial; i++) dispatch_semaphore_signal(s->s);
 #else
     if (sem_init(&s->s, 0, initial) != 0) {
         free(s);

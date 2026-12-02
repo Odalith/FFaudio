@@ -44,7 +44,7 @@ static void race_opened_before_started(void) {
 
 // A broken file as the only track must give AU_EVENT_PREPARE_NEXT whichever of its two ends reaches the control
 // thread first: the mixer's (FFAUDIO_CHAOS_AT=eos stored, failure not posted=…, the failure message is late) or the
-// failure message (FFAUDIO_CHAOS_AT=sdl_audio_callback=…, the callback notices the end late)
+// failure message (FFAUDIO_CHAOS_AT=mixer_render=…, the callback notices the end late)
 static void race_failed_track(void) {
     for (int i = 0; i < 3; i++) {
         tc_reset_events();
