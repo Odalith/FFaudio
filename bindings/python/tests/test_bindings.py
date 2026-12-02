@@ -185,6 +185,24 @@ class WithoutPlayer(unittest.TestCase):
 
 
 @needs_fixtures
+class Fingerprints(unittest.TestCase):
+    @needs_fixtures
+    def test_fingerprint_and_compare(self):
+        try:
+            a = ffaudio.fingerprint(fx("long_6s.flac"), max_seconds=0)
+        except ffaudio.Error as e:
+            if e.code == ffaudio.Result.ERR_UNSUPPORTED:
+                self.skipTest("built without Chromaprint")
+            raise
+        self.assertGreater(len(a.raw), 10)
+        self.assertTrue(a.text)
+        self.assertAlmostEqual(a.duration, 6.0, delta=0.05)
+        b = ffaudio.fingerprint(fx("long_6s.flac"), max_seconds=0)
+        score, offset = a.compare(b, 1.0)
+        self.assertEqual(score, 1.0)
+        self.assertEqual(offset, 0.0)
+
+
 class ApplicationOutput(unittest.TestCase):
     def tearDown(self):
         try:

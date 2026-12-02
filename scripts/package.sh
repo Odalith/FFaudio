@@ -240,12 +240,15 @@ fi
     echo "Bundled third-party libraries"
     echo "  FFmpeg - LGPL 2.1 or later; how it was configured: share/licenses/ffmpeg/BUILD.txt"
     echo "  soxr   - LGPL 2.1 or later; share/licenses/soxr"
+    if [ -e "$root/share/licenses/chromaprint/BUILD.txt" ]; then
+        echo "  Chromaprint - LGPL 2.1 or later (audio fingerprints); share/licenses/chromaprint"
+    fi
     for b in ${bundled[@]+"${bundled[@]}"}; do echo "  $b - see share/licenses"; done   # (bash 3.2: empty arrays and set -u)
     echo
     echo "Source code"
-    echo "  The FFmpeg, soxr and SDL3 source tarballs these libraries were built from are attached to the same"
-    echo "  release as this archive; scripts/build-deps.sh in the ffaudio repository rebuilds them. You may replace"
-    echo "  the bundled LGPL libraries with compatible builds of your own."
+    echo "  The FFmpeg, soxr, Chromaprint and SDL3 source tarballs these libraries were built from are attached to the"
+    echo "  same release as this archive; scripts/build-deps.sh in the ffaudio repository rebuilds them. You may"
+    echo "  replace the bundled LGPL libraries with compatible builds of your own."
 } > "$root/README.txt"
 
 cd "$out"

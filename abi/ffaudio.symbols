@@ -43,6 +43,9 @@ au_fb_free
 au_fb_last_error
 au_fb_peek
 au_filter_available
+au_fingerprint_analyze
+au_fingerprint_compare
+au_fingerprint_release
 au_free_devices
 au_gain_cache_clear
 au_gain_cache_count

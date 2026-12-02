@@ -2,8 +2,8 @@ name: Release
 
 # Pushing a tag like v4.0.0 builds the release archives for Linux, Windows and macOS (Intel and Apple silicon:
 # ffaudio with an LGPL FFmpeg built by
-# scripts/build-deps.sh), tests them and attaches them to a draft GitHub release, together with the FFmpeg
-# and soxr sources. Pull requests that change the packaging, and manual runs (workflow_dispatch), build and test
+# scripts/build-deps.sh), tests them and attaches them to a draft GitHub release, together with the FFmpeg,
+# soxr and Chromaprint sources. Pull requests that change the packaging, and manual runs (workflow_dispatch), build and test
 # the archives as workflow artifacts only.
 on:
   push:
@@ -87,7 +87,7 @@ jobs:
           sudo rm -f ~/apt-cache/lock
           sudo chown -R "$USER" ~/apt-cache
 
-      # FFmpeg, soxr and SDL3 only change with scripts/build-deps.sh and build-sdl3.sh
+      # FFmpeg, soxr, Chromaprint and SDL3 only change with scripts/build-deps.sh and build-sdl3.sh
       # Restored and saved in two steps: actions/cache saves only when the whole job succeeds, so a failing test threw
       # a fresh FFmpeg build away
       - name: Restore dependency builds
@@ -97,7 +97,7 @@ jobs:
           path: deps
           key: deps-linux-${{ matrix.arch }}-${{ hashFiles('scripts/build-deps.sh', 'scripts/build-sdl3.sh') }}
 
-      - name: Build FFmpeg, soxr and SDL3
+      - name: Build FFmpeg, soxr, Chromaprint and SDL3
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
           scripts/build-deps.sh deps/prefix deps/work
@@ -115,7 +115,7 @@ jobs:
           export PKG_CONFIG_PATH="$PWD/deps/prefix/lib/pkgconfig"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFFAUDIO_SANITIZER=none \
             -DFFAUDIO_RELOCATABLE=ON -DFFAUDIO_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/stage" \
-            -DFFAUDIO_SDL=3 -DFFAUDIO_SDL_STATIC=ON -DCMAKE_PREFIX_PATH="$PWD/deps/prefix"
+            -DFFAUDIO_SDL=3 -DFFAUDIO_SDL_STATIC=ON -DCMAKE_PREFIX_PATH="$PWD/deps/prefix" -DFFAUDIO_CHROMAPRINT=ON
           cmake --build build
           scripts/dev/check_symbols.sh build/libffaudio.so   # nothing of the linked-in SDL3 exported
 
@@ -135,7 +135,7 @@ jobs:
           cmake --install build
           scripts/package.sh "ffaudio-${{ needs.check.outputs.version }}-linux-${{ matrix.arch }}" deps/prefix stage dist
           mkdir -p sources
-          cp deps/work/ffmpeg-*.tar.xz deps/work/soxr-*-Source.tar.xz deps/work/SDL3-*.tar.gz sources/
+          cp deps/work/ffmpeg-*.tar.xz deps/work/soxr-*-Source.tar.xz deps/work/SDL3-*.tar.gz deps/work/chromaprint-*.tar.gz sources/
           cp deps/prefix/share/licenses/ffmpeg/BUILD.txt "sources/ffmpeg-build-linux-${{ matrix.arch }}.txt"
 
       # Built against the unpacked archive only, run without any library path: catches anything not bundled
@@ -148,10 +148,12 @@ jobs:
             $(PKG_CONFIG_PATH="$a/lib/pkgconfig" pkg-config --cflags --libs ffaudio) -lm -Wl,-rpath,"$a/lib"
           env -u LD_LIBRARY_PATH SDL_AUDIO_DRIVER=dummy smoke/run build/fixtures/s44_stereo.flac
           ldd smoke/run | grep -E 'ffaudio|libav|soxr|bs2b'
+          ldd "$a"/lib/libffaudio.so | grep chromaprint
           if ldd smoke/run | grep -i sdl; then echo "::error::the archive needs an SDL library"; exit 1; fi
           # The Python bindings find the archive's library by themselves; the player's modules import with Textual
           env -u LD_LIBRARY_PATH SDL_AUDIO_DRIVER=dummy python3 -c "import sys; sys.path.insert(0, '$a/python'); \
-            import ffaudio; print('python bindings', ffaudio.version(), ffaudio.probe('build/fixtures/s44_stereo.flac').codec)"
+            import ffaudio; print('python bindings', ffaudio.version(), ffaudio.probe('build/fixtures/s44_stereo.flac').codec, \
+            'fingerprint', ffaudio.fingerprint('build/fixtures/long_6s.flac').text[:16])"
           python3 -m venv smoke/venv
           smoke/venv/bin/pip install -q -r "$a/player/requirements.txt"
           env -u LD_LIBRARY_PATH smoke/venv/bin/python -c "import sys; sys.path[:0] = ['$a/player', '$a/python']; \
@@ -213,7 +215,7 @@ jobs:
           path: deps
           key: deps-windows-x86_64-${{ hashFiles('scripts/build-deps.sh', 'scripts/build-sdl3.sh') }}
 
-      - name: Build FFmpeg, soxr and SDL3
+      - name: Build FFmpeg, soxr, Chromaprint and SDL3
         if: steps.deps.outputs.cache-hit != 'true'
         env:
           CMAKE_GENERATOR: Ninja
@@ -234,7 +236,7 @@ jobs:
           # CMAKE_PREFIX_PATH: build-deps.sh's static SDL3, linked into libffaudio.dll
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFFAUDIO_SANITIZER=none \
             -DCMAKE_INSTALL_PREFIX="$PWD/stage" -DCMAKE_PREFIX_PATH="$PWD/deps/prefix" \
-            -DFFAUDIO_SDL=3 -DFFAUDIO_SDL_STATIC=ON
+            -DFFAUDIO_SDL=3 -DFFAUDIO_SDL_STATIC=ON -DFFAUDIO_CHROMAPRINT=ON
           cmake --build build
           scripts/dev/check_symbols.sh build/libffaudio.dll
 
@@ -304,7 +306,7 @@ jobs:
           path: deps
           key: deps-macos-${{ matrix.arch }}-${{ matrix.target }}-${{ hashFiles('scripts/build-deps.sh', 'scripts/build-sdl3.sh') }}
 
-      - name: Build FFmpeg, soxr and SDL3
+      - name: Build FFmpeg, soxr, Chromaprint and SDL3
         if: steps.deps.outputs.cache-hit != 'true'
         env:
           CMAKE_GENERATOR: Ninja
@@ -324,7 +326,7 @@ jobs:
           export PKG_CONFIG_PATH="$PWD/deps/prefix/lib/pkgconfig"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFFAUDIO_SANITIZER=none \
             -DFFAUDIO_RELOCATABLE=ON -DFFAUDIO_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/stage" \
-            -DCMAKE_PREFIX_PATH="$PWD/deps/prefix" -DFFAUDIO_SDL=3 -DFFAUDIO_SDL_STATIC=ON
+            -DCMAKE_PREFIX_PATH="$PWD/deps/prefix" -DFFAUDIO_SDL=3 -DFFAUDIO_SDL_STATIC=ON -DFFAUDIO_CHROMAPRINT=ON
           cmake --build build
           scripts/dev/check_symbols.sh build/libffaudio.dylib
 
@@ -348,7 +350,8 @@ jobs:
           env -u DYLD_LIBRARY_PATH SDL_AUDIO_DRIVER=dummy smoke/run build/fixtures/s44_stereo.flac
           otool -L smoke/run
           env -u DYLD_LIBRARY_PATH SDL_AUDIO_DRIVER=dummy python3 -c "import sys; sys.path.insert(0, '$a/python'); \
-            import ffaudio; print('python bindings', ffaudio.version(), ffaudio.probe('build/fixtures/s44_stereo.flac').codec)"
+            import ffaudio; print('python bindings', ffaudio.version(), ffaudio.probe('build/fixtures/s44_stereo.flac').codec, \
+            'fingerprint', ffaudio.fingerprint('build/fixtures/long_6s.flac').text[:16])"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -380,7 +383,7 @@ jobs:
           {
             echo
             echo "### Downloads"
-            echo "The archives contain ffaudio with an LGPL build of FFmpeg $(sed -n 's/^FFMPEG_VERSION=//p' scripts/build-deps.sh) and soxr made by"
+            echo "The archives contain ffaudio with an LGPL build of FFmpeg $(sed -n 's/^FFMPEG_VERSION=//p' scripts/build-deps.sh), soxr and Chromaprint made by"
             echo "\`scripts/build-deps.sh\`, and SDL $(sed -n 's/^SDL3_VERSION=//p' scripts/build-sdl3.sh) linked into libffaudio; their source"
             echo "tarballs are attached. Each archive's README.txt lists what is inside. Nothing else is needed from the system."
             echo

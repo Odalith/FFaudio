@@ -487,6 +487,14 @@ fail:
     return NULL;
 }
 
+AuDecoder *ff_decoder_open_format(const char *path, const AuDecodeOptions *options, const int channels,
+                                  const int sample_rate, int *out_error) {
+    AuDecodeOptions o = options ? *options : (AuDecodeOptions){0};   // the strings stay the caller's: only read
+    o.channels = channels;
+    o.sample_rate = sample_rate;
+    return au_decoder_open(path, &o, out_error);
+}
+
 int au_decoder_channels(const AuDecoder *d) { return d ? d->out_layout.nb_channels : 0; }
 int au_decoder_sample_rate(const AuDecoder *d) { return d ? d->out_rate : 0; }
 double au_decoder_duration(const AuDecoder *d) { return d ? d->duration_s : -1; }

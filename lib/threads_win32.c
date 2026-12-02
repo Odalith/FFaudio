@@ -244,16 +244,26 @@ void ffa_thread_set_low_priority(void) {
 //| Clocks                                              |
 //+-----------------------------------------------------+
 
+static uint64_t qpc_frequency(void) {
+    static LARGE_INTEGER freq;   // the same on every core, fixed at boot (racing first calls store the same value)
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    return (uint64_t)freq.QuadPart;
+}
+
+// The performance counter, as SDL_GetTicks: GetTickCount64() only moves every ~15.6 ms
 uint64_t ffa_ticks_ms(void) {
-    return (uint64_t)GetTickCount64();
+    const uint64_t f = qpc_frequency();
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    const uint64_t c = (uint64_t)now.QuadPart;
+    return c / f * 1000 + c % f * 1000 / f;   // no overflow of c * 1000
 }
 
 double ffa_now_seconds(void) {
-    static LARGE_INTEGER freq;   // the same on every core, fixed at boot
+    const uint64_t f = qpc_frequency();
     LARGE_INTEGER now;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&now);
-    return (double)now.QuadPart / (double)freq.QuadPart;
+    return (double)now.QuadPart / (double)f;
 }
 
 void ffa_sleep_ms(const int ms) {

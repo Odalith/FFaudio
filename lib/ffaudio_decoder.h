@@ -154,6 +154,57 @@ extern "C" {
     // NULL is fine
     FFAUDIO_API void au_waveform_release(const AuWaveform *waveform);
 
+    //+-----------------------------------------------------+
+    //| Audio fingerprints                                  |
+    //+-----------------------------------------------------+
+    // A recording's acoustic fingerprint (Chromaprint, the one AcoustID uses), to look it up in AcoustID's database
+    // (and from there MusicBrainz's) or to find the same recording in two files locally, whatever their format.
+    // Since 4.3; in a build without Chromaprint (FFAUDIO_CHROMAPRINT=OFF) the functions return AU_ERR_UNSUPPORTED.
+    //
+    //   const AuFingerprint *fp = au_fingerprint_analyze("/music/song.flac", NULL, AU_FINGERPRINT_ACOUSTID_SECONDS,
+    //                                                    NULL, NULL, NULL);
+    //   // AcoustID: https://api.acoustid.org/v2/lookup?client=<your key>&meta=recordings
+    //   //           &duration=<lround(fp->duration)>&fingerprint=<fp->text>
+    //   au_fingerprint_release(fp);
+
+    // Called while a file is analysed; fraction is 0..1 (or < 0 when the length is unknown). Return false to cancel.
+    typedef bool (*AuFingerprintProgressFn)(double fraction, void *user);
+
+    // One immutable block, valid until au_fingerprint_release(). Library-allocated: may gain fields at the end.
+    typedef struct AuFingerprint {
+        const char *text;            // compressed and base64 (URL-safe): AcoustID's `fingerprint`, fpcalc's output
+        double duration;             // seconds in the file (or the range): AcoustID's `duration`; -1 unknown
+        double seconds;              // seconds of audio the fingerprint covers
+        int algorithm;               // Chromaprint's algorithm number (its default, the one AcoustID uses)
+        int count;                   // raw values, one per ~0.124 s of audio
+        const uint32_t *raw;         // the hashes au_fingerprint_compare() compares
+    } AuFingerprint;
+
+    // What AcoustID fingerprints (fpcalc's default): the first two minutes
+    #define AU_FINGERPRINT_ACOUSTID_SECONDS 120.0
+
+    // Decode a file or URL (options may be NULL; their range, filters and HTTP headers apply, their format does not:
+    // Chromaprint takes 11025 Hz mono) and fingerprint the first max_seconds of it (0 = all of it; pass
+    // AU_FINGERPRINT_ACOUSTID_SECONDS for AcoustID). It blocks for the decode (about a tenth of a second for two
+    // minutes of a local file); call it from a worker thread. NULL on error: *out_error (may be NULL) as
+    // au_decoder_open(), AU_ERR_CANCELLED when progress returned false, AU_ERR_FILE when the audio is too short for a
+    // fingerprint (a few seconds), AU_ERR_UNSUPPORTED for a live stream with max_seconds 0 or without Chromaprint.
+    FFAUDIO_API const AuFingerprint *au_fingerprint_analyze(const char *path, const AuDecodeOptions *options,
+                                                            double max_seconds, AuFingerprintProgressFn progress,
+                                                            void *user, int *out_error);
+
+    // NULL is fine
+    FFAUDIO_API void au_fingerprint_release(const AuFingerprint *fingerprint);
+
+    // How alike two fingerprints are: the share of matching bits (0..1) where they match best, b shifted by up to
+    // max_offset_seconds either way against a (for files that start with different silence); an overlap must cover
+    // at least half of the shorter one. About 0.5 is unrelated audio; the same recording gives 0.9 or more, also
+    // from another format or sample rate. *out_offset_seconds (may be NULL): where b matches best, > 0 when the same
+    // audio comes that much later in b. AU_ERR_INVALID_ARGUMENT for NULL or empty fingerprints, different
+    // algorithms, max_offset_seconds < 0, or no long enough overlap.
+    FFAUDIO_API int au_fingerprint_compare(const AuFingerprint *a, const AuFingerprint *b, double max_offset_seconds,
+                                           double *out_score, double *out_offset_seconds);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

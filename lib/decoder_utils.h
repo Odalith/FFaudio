@@ -35,4 +35,10 @@ int decoder_decode_frame(Decoder *d, AVFrame *frame);
 bool ff_cut_frame(AVFrame *frame, AVFrame *cut, int head, int keep);
 
 
+struct AuDecoder;
+struct AuDecodeOptions;
+// The decoder helper with options' range, filters and headers but this format (fingerprint.c: Chromaprint's own)
+struct AuDecoder *ff_decoder_open_format(const char *path, const struct AuDecodeOptions *options, int channels,
+                                         int sample_rate, int *out_error);
+
 #endif //FFAUDIO_DECODER_UTILS_H

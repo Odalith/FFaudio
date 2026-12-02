@@ -13,6 +13,12 @@
   and `bindings/python/examples/export_wav.py`; Python `set_hint()`, `render()`, `render_into()`, `render_offline()`,
   `set_render_latency()`; C# `FFAudio.SetHint()`, `Render()`, `RenderOffline()`, `SetRenderLatency()`.
 - Hints (`au_set_hint()`): options fixed for a player's lifetime, set before `au_init()`, as SDL's are.
+- Audio fingerprints (`ffaudio_decoder.h`): `au_fingerprint_analyze()` makes Chromaprint's fingerprint of a file or
+  URL (the compressed text and duration AcoustID's lookup takes, and the raw hashes; the same as Chromaprint's own
+  fpcalc gives), on the decoder helper (ranges, headers); `au_fingerprint_compare()` finds the same recording in two
+  files locally (bit agreement at the best offset, for duplicates). Python `fingerprint()` / `Fingerprint.compare()`,
+  C# `Fingerprint.Analyze()` / `Compare()`. The release builds bundle Chromaprint 1.6.2 (LGPL 2.1+) on FFmpeg's FFT;
+  `FFAUDIO_CHROMAPRINT=AUTO|ON|OFF` for other builds (without it the functions return `AU_ERR_UNSUPPORTED`).
 - SDL3 output (`lib/output_sdl3.c`), the default when SDL3 is found (`FFAUDIO_SDL=AUTO|3|2|OFF`). The stream's input is
   the device's own format, so ffaudio still dithers to integer formats itself. SDL3 moves the system default to new
   hardware by itself; ffaudio reports the new device (`AU_EVENT_DEVICE`) and opens it again when its format differs, so

@@ -120,7 +120,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-cache" \
             ninja-build ffmpeg flac ${{ matrix.sdl == '2' && 'libsdl2-dev' || ' ' }} \
             ${{ !matrix.sdl && 'libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-jackd2-dev libsndio-dev libdbus-1-dev' || ' ' }} \
-            libavcodec-dev libavformat-dev libavfilter-dev libavutil-dev libswresample-dev
+            libavcodec-dev libavformat-dev libavfilter-dev libavutil-dev libswresample-dev \
+            ${{ matrix.sdl != 'OFF' && 'libchromaprint-dev libchromaprint-tools' || ' ' }}
           # apt leaves root-owned files behind; the cache action needs to read them
           sudo rm -f ~/apt-cache/lock
           sudo chown -R "$USER" ~/apt-cache
@@ -160,6 +161,7 @@ jobs:
           -DFFAUDIO_CHAOS=${{ matrix.chaos }}
           -DFFAUDIO_SDL=${{ matrix.sdl || '3' }}
           ${{ !matrix.sdl && '-DFFAUDIO_SDL_STATIC=ON -DCMAKE_PREFIX_PATH=$HOME/sdl3' || '' }}
+          -DFFAUDIO_CHROMAPRINT=${{ matrix.sdl == 'OFF' && 'OFF' || 'ON' }}
           -DFFAUDIO_REQUIRE_TESTS=ON
           -DCMAKE_INSTALL_PREFIX=$PWD/stage
 
@@ -235,7 +237,7 @@ jobs:
 
       # Homebrew's FFmpeg and SDL3 (shared); ffmpeg and flac also make the test fixtures
       - name: Install dependencies
-        run: brew install ninja pkg-config sdl3 ffmpeg flac
+        run: brew install ninja pkg-config sdl3 ffmpeg flac chromaprint
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -244,7 +246,7 @@ jobs:
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFFAUDIO_SANITIZER=none
-          -DFFAUDIO_SDL=3 -DFFAUDIO_REQUIRE_TESTS=ON
+          -DFFAUDIO_SDL=3 -DFFAUDIO_CHROMAPRINT=ON -DFFAUDIO_REQUIRE_TESTS=ON
 
       - name: Build
         run: cmake --build build
@@ -294,6 +296,7 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-chromaprint
             mingw-w64-ucrt-x86_64-ffmpeg
             mingw-w64-ucrt-x86_64-flac
 
@@ -306,7 +309,7 @@ jobs:
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFFAUDIO_SANITIZER=none
-          -DFFAUDIO_CHAOS=${{ matrix.chaos }} -DFFAUDIO_SDL=3 -DFFAUDIO_REQUIRE_TESTS=ON
+          -DFFAUDIO_CHAOS=${{ matrix.chaos }} -DFFAUDIO_SDL=3 -DFFAUDIO_CHROMAPRINT=ON -DFFAUDIO_REQUIRE_TESTS=ON
           "-DFFAUDIO_DOTNET=C:/Program Files/dotnet/dotnet.exe"
 
       - name: Build

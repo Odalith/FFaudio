@@ -28,6 +28,11 @@ set_property(CACHE FFAUDIO_SDL PROPERTY STRINGS AUTO 3 2 OFF)
 # Link SDL3 in statically, its symbols hidden: a private SDL (the release builds). An application that links SDL2 can
 # capture a shared SDL3's calls on Linux (SDL3's symbols are versioned, SDL2's are not).
 option(FFAUDIO_SDL_STATIC "Link SDL3 statically into libffaudio, with its symbols hidden (release builds)" OFF)
+# Audio fingerprints (au_fingerprint_analyze()) with Chromaprint (LGPL 2.1+); without it the functions say
+# AU_ERR_UNSUPPORTED. Note: a Chromaprint built with FFTW (GPL) makes the combination GPL; the release builds use
+# FFmpeg's FFT.
+set(FFAUDIO_CHROMAPRINT "AUTO" CACHE STRING "Audio fingerprints with Chromaprint: AUTO, ON or OFF")
+set_property(CACHE FFAUDIO_CHROMAPRINT PROPERTY STRINGS AUTO ON OFF)
 
 # Debug builds default to AddressSanitizer
 if(FFAUDIO_SANITIZER STREQUAL "" AND CMAKE_BUILD_TYPE MATCHES "Debug" AND NOT MSVC)
@@ -96,6 +101,19 @@ endif()
 message(STATUS "ffaudio: audio device output: ${FFAUDIO_SDL_USED}")
 
 find_package(PkgConfig REQUIRED)
+set(FFAUDIO_HAVE_CHROMAPRINT OFF)
+if(FFAUDIO_CHROMAPRINT STREQUAL "ON")
+    pkg_check_modules(CHROMAPRINT REQUIRED IMPORTED_TARGET libchromaprint>=1.4)
+    set(FFAUDIO_HAVE_CHROMAPRINT ON)
+elseif(FFAUDIO_CHROMAPRINT STREQUAL "AUTO")
+    pkg_check_modules(CHROMAPRINT QUIET IMPORTED_TARGET libchromaprint>=1.4)
+    if(CHROMAPRINT_FOUND)
+        set(FFAUDIO_HAVE_CHROMAPRINT ON)
+    endif()
+elseif(NOT FFAUDIO_CHROMAPRINT STREQUAL "OFF")
+    message(FATAL_ERROR "ffaudio: FFAUDIO_CHROMAPRINT must be AUTO, ON or OFF")
+endif()
+message(STATUS "ffaudio: audio fingerprints (Chromaprint): ${FFAUDIO_HAVE_CHROMAPRINT}")
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
         libavutil>=58
         libavcodec>=60
@@ -171,6 +189,7 @@ add_library(ffaudio SHARED
         lib/output.h
         lib/mixer.c
         lib/output_app.c
+        lib/fingerprint.c
         lib/filtergraph.c
         lib/filtergraph.h
         lib/packet_queue_utils.c
@@ -190,6 +209,10 @@ target_include_directories(ffaudio PUBLIC
 
 # The public headers include neither SDL nor FFmpeg, so consumers do not need their headers
 target_link_libraries(ffaudio PRIVATE PkgConfig::FFMPEG)
+if(FFAUDIO_HAVE_CHROMAPRINT)
+    target_link_libraries(ffaudio PRIVATE PkgConfig::CHROMAPRINT)
+    target_compile_definitions(ffaudio PRIVATE FFAUDIO_HAVE_CHROMAPRINT)
+endif()
 if(FFAUDIO_SDL_USED STREQUAL "SDL2")
     target_sources(ffaudio PRIVATE lib/output_sdl2.c)
     target_link_libraries(ffaudio PRIVATE ${FFAUDIO_SDL2})
@@ -380,10 +403,11 @@ if(FFAUDIO_BUILD_TESTS)
         if(FFAUDIO_SDL_USED STREQUAL "none")
             set(FFAUDIO_TEST_BACKEND_ENV "FFAUDIO_TEST_BACKEND=application;")
         endif()
-        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder test_lyrics test_play_queue test_render)
+        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder test_lyrics test_play_queue test_render test_fingerprint)
             ffaudio_test_exe(${t} tests/${t}.c)
             add_test(NAME ${t} COMMAND ${t} ${FIXTURE_DIR})
-            if((t STREQUAL "test_network" OR t STREQUAL "test_decoder" OR t STREQUAL "test_render") AND WIN32)
+            if((t STREQUAL "test_network" OR t STREQUAL "test_decoder" OR t STREQUAL "test_render" OR
+                t STREQUAL "test_fingerprint") AND WIN32)
                 target_link_libraries(${t} PRIVATE ws2_32)   # the test's HTTP server
             endif()
             if(t STREQUAL "test_metadata")

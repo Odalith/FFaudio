@@ -18,7 +18,7 @@ import ctypes
 import os
 import sys
 from ctypes import (CFUNCTYPE, POINTER, Structure, Union, c_bool, c_char, c_char_p, c_double, c_float, c_int,
-                    c_int32, c_int64, c_size_t, c_uint64, c_uint8, c_void_p)
+                    c_int32, c_int64, c_size_t, c_uint32, c_uint64, c_uint8, c_void_p)
 
 ABI_MAJOR = 4   # the major version these declarations are for (the soname: libffaudio.so.4)
 
@@ -293,11 +293,19 @@ class AuWaveform(Structure):
                 ("max", POINTER(c_float)), ("rms", POINTER(c_float))]
 
 
+AuFingerprintProgressFn = CFUNCTYPE(c_bool, c_double, c_void_p)
+
+
+class AuFingerprint(Structure):
+    _fields_ = [("text", c_char_p), ("duration", c_double), ("seconds", c_double), ("algorithm", c_int),
+                ("count", c_int), ("raw", POINTER(c_uint32))]
+
+
 # Every struct, for the layout test
 STRUCTS = [AuEvent, AuFade, AuCrossfade, AuReplayGain, AuReplayGainSettings, AuNetworkSettings, AuTag, AuMediaInfo,
            AuPicture, AuStatus, AuEqualizer, AuPeqBand, AuParametricEq, AuStereo, AuLimiter, AuCompressor, AuDeclick,
            AuDeclip, AuCrossfeed, AuLoudness, AuLoudnessOptions, AuGainScanSettings, AuLevels, AuPlaylistEntry,
-           AuPlaylistFile, AuCueTrack, AuCueSheet, AuWaveform, AuLyricsLine, AuLyrics]
+           AuPlaylistFile, AuCueTrack, AuCueSheet, AuWaveform, AuLyricsLine, AuLyrics, AuFingerprint]
 
 
 #+-----------------------------------------------------+
@@ -500,6 +508,10 @@ _FUNCTIONS = {
     "au_decoder_close": (None, [_opaque]),
     "au_waveform_analyze": (_p(AuWaveform), [c_char_p, _opaque, c_int, AuWaveformProgressFn, c_void_p, _p(c_int)]),
     "au_waveform_release": (None, [_p(AuWaveform)]),
+    "au_fingerprint_analyze": (_p(AuFingerprint), [c_char_p, _opaque, c_double, AuFingerprintProgressFn, c_void_p,
+                                                   _p(c_int)]),
+    "au_fingerprint_release": (None, [_p(AuFingerprint)]),
+    "au_fingerprint_compare": (c_int, [_p(AuFingerprint), _p(AuFingerprint), c_double, _p(c_double), _p(c_double)]),
 }
 
 def _missing(name):

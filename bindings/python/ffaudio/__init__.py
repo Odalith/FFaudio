@@ -1757,6 +1757,49 @@ def waveform(path: str, points: int = 800, options: Optional[DecodeOptions] = No
         _lib.au_waveform_release(p)
 
 
+ACOUSTID_SECONDS = 120.0   # what AcoustID fingerprints (fpcalc's default): the first two minutes
+
+
+class Fingerprint:
+    """An audio fingerprint (Chromaprint, AcoustID's) from fingerprint(). text and duration are what AcoustID's
+    lookup takes (https://api.acoustid.org/v2/lookup?client=<key>&meta=recordings&duration=<round(duration)>
+    &fingerprint=<text>); compare() finds the same recording in two files locally."""
+
+    def __init__(self, p):
+        self._p = p
+        f = p.contents
+        self.text = _dec(f.text)
+        self.duration = f.duration          # seconds in the file (or range); -1 unknown
+        self.seconds = f.seconds            # seconds the fingerprint covers
+        self.algorithm = f.algorithm
+        self.raw = tuple(f.raw[:f.count])   # one 32-bit value per ~0.124 s
+
+    def compare(self, other: "Fingerprint", max_offset: float = 10.0) -> tuple:
+        """(score, offset): the share of matching bits (0..1, about 0.5 unrelated, 0.9+ the same recording) where
+        other matches best, shifted up to max_offset seconds; offset > 0 when the audio comes later in other."""
+        score, offset = ctypes.c_double(0), ctypes.c_double(0)
+        _check(_lib.au_fingerprint_compare(self._p, other._p, max_offset, ctypes.byref(score), ctypes.byref(offset)))
+        return score.value, offset.value
+
+    def __del__(self):
+        p, self._p = getattr(self, "_p", None), None
+        if p and _lib is not None:
+            _lib.au_fingerprint_release(p)
+
+
+def fingerprint(path: str, options: Optional[DecodeOptions] = None, max_seconds: float = ACOUSTID_SECONDS,
+                progress: Optional[Callable[[float], bool]] = None) -> Fingerprint:
+    """The fingerprint of the first max_seconds of a file or URL (0 = all of it). progress(fraction) -> False
+    cancels. Raises Error (ERR_UNSUPPORTED without Chromaprint, ERR_FILE when the audio is too short)."""
+    err = ctypes.c_int(0)
+    cb = _n.AuFingerprintProgressFn(lambda f, _u: bool(progress(f))) if progress else _n.AuFingerprintProgressFn()
+    p = _with_decode_options(options, lambda o: _lib.au_fingerprint_analyze(_enc(path), o, max_seconds, cb, None,
+                                                                             ctypes.byref(err)))
+    if not p:
+        raise Error(err.value or Result.ERR_FILE, path)
+    return Fingerprint(p)
+
+
 __all__ = [n for n in dir() if not n.startswith("_") and n not in ("array", "ctypes", "enum", "math", "threading", "dataclass",
                                                                   "field", "Callable", "Iterable", "Optional",
                                                                   "Sequence")]

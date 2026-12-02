@@ -245,4 +245,7 @@ internal static unsafe partial class Lib
     [LibraryImport(Name)] public static partial void au_decoder_close(nint decoder);
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuWaveform* au_waveform_analyze(string path, nint options, int points, void* progress, void* user, int* out_error);
     [LibraryImport(Name)] public static partial void au_waveform_release(AuWaveform* waveform);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuFingerprint* au_fingerprint_analyze(string path, nint options, double max_seconds, void* progress, void* user, int* out_error);
+    [LibraryImport(Name)] public static partial void au_fingerprint_release(AuFingerprint* fingerprint);
+    [LibraryImport(Name)] public static partial int au_fingerprint_compare(AuFingerprint* a, AuFingerprint* b, double max_offset_seconds, double* out_score, double* out_offset_seconds);
 }

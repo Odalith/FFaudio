@@ -46,8 +46,10 @@ Application code runs on exactly these threads:
 - `AuGainCacheVisitorFn`: the thread calling `au_gain_cache_foreach()`, on a copy, without the cache mutex.
 - `AuLoudnessProgressFn`: the thread measuring: the application's in `au_loudness_analyze()` / `_measure()`, or a
   gain scan worker.
-- `AuWaveformProgressFn` and `AuPlaylistCompareFn`: the thread calling `au_waveform_analyze()` /
-  `au_playlist_sort_with()`.
+- `AuWaveformProgressFn`, `AuFingerprintProgressFn` and `AuPlaylistCompareFn`: the thread calling
+  `au_waveform_analyze()` / `au_fingerprint_analyze()` / `au_playlist_sort_with()`. Fingerprints may be made on several
+  threads at once: Chromaprint's context creation and freeing (which builds and destroys FFTW plans in builds that use
+  FFTW, not thread-safe) run under a process-wide lock in `fingerprint.c`; a leaf.
 - Without `on_event`, events wait in the poll queue and the application reads them with `au_poll_event()` /
   `au_wait_event()` on any thread.
 

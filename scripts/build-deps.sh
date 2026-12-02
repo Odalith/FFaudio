@@ -15,6 +15,9 @@
 # Not built: encoders, muxers, video decoders and filters, devices, swscale, hardware acceleration, other network
 # protocols (rtmp, rtsp, udp, ...) and the ffmpeg/ffprobe programs.
 #
+# Chromaprint 1.6.2 (LGPL 2.1+): audio fingerprints (au_fingerprint_analyze()), a shared library, its FFT from FFmpeg's
+#   libavutil (avtx): no FFTW (GPL) and no other library.
+#
 # Usage: scripts/build-deps.sh <install-prefix> [work-dir]
 # The source tarballs are kept in the work dir (default ./deps-build); releases attach them.
 # Environment: JOBS (default: all cores), EXTRA_CONFIGURE (more FFmpeg configure options)
@@ -37,6 +40,8 @@ SOXR_SHA256=b111c15fdc8c029989330ff559184198c161100a59312f5dc19ddeb9b5a15889
 # systems do not always install it (MSYS2's static libbs2b has none)
 BS2B_VERSION=3.1.0
 BS2B_SHA256=6aaafd81aae3898ee40148dd1349aab348db9bfae9767d0e66e0b07ddd4b2528
+CHROMAPRINT_VERSION=1.6.2
+CHROMAPRINT_SHA256=d54ada62c16b2db396d3251ec54fc7a58909c163131a1cfcf7fa6407dbc14360
 
 prefix="${1:?usage: build-deps.sh <install-prefix> [work-dir]}"
 work="${2:-$PWD/deps-build}"
@@ -238,3 +243,34 @@ cp COPYING.LGPLv2.1 LICENSE.md "$prefix/share/licenses/ffmpeg/"
     grep '^License:' "$work/configure.log"
 } > "$prefix/share/licenses/ffmpeg/BUILD.txt"
 echo "FFmpeg $FFMPEG_VERSION installed to $prefix"
+
+#+-----------------------------------------------------+
+#| Chromaprint (on FFmpeg's FFT)                       |
+#+-----------------------------------------------------+
+
+cd "$work"
+cp_tarball="chromaprint-$CHROMAPRINT_VERSION.tar.gz"
+fetch "$cp_tarball" "$CHROMAPRINT_SHA256" \
+    "https://github.com/acoustid/chromaprint/releases/download/v$CHROMAPRINT_VERSION/$cp_tarball"
+rm -rf "chromaprint-$CHROMAPRINT_VERSION" chromaprint-build
+tar xf "$cp_tarball"
+# FFMPEG_ROOT: its FindFFmpeg looks there first (a system FFmpeg would win otherwise). Windows: the C++ runtime linked
+# in, so no libstdc++ DLL comes along
+cp_options=()
+if [ $linux = 1 ]; then cp_options+=("-DCMAKE_INSTALL_RPATH=\$ORIGIN"); fi
+if [ $macos = 1 ]; then cp_options+=(-DCMAKE_INSTALL_NAME_DIR=@rpath -DCMAKE_INSTALL_RPATH=@loader_path); fi
+if [ $windows = 1 ]; then cp_options+=("-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++ -static-libgcc"); fi
+cmake -S "chromaprint-$CHROMAPRINT_VERSION" -B chromaprint-build -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$prefix" -DFFMPEG_ROOT="$prefix" -DFFT_LIB=avtx \
+    -DBUILD_SHARED_LIBS=ON -DBUILD_TOOLS=OFF -DBUILD_TESTS=OFF ${cp_options[@]+"${cp_options[@]}"} \
+    ${CMAKE_GENERATOR:+-G "$CMAKE_GENERATOR"} > chromaprint-configure.log 2>&1 ||
+    { tail -30 chromaprint-configure.log; exit 1; }
+grep -q "Using avtx for FFT calculations" chromaprint-configure.log ||
+    { echo "error: Chromaprint does not use FFmpeg's FFT (avtx)" >&2; exit 1; }
+cmake --build chromaprint-build --parallel "$jobs"
+cmake --install chromaprint-build
+mkdir -p "$prefix/share/licenses/chromaprint"
+cp "chromaprint-$CHROMAPRINT_VERSION/LICENSE.md" "$prefix/share/licenses/chromaprint/"
+echo "Chromaprint $CHROMAPRINT_VERSION ($cp_tarball, sha256 $CHROMAPRINT_SHA256), FFT from FFmpeg's libavutil (avtx)" \
+    > "$prefix/share/licenses/chromaprint/BUILD.txt"
+echo "Chromaprint $CHROMAPRINT_VERSION installed to $prefix"

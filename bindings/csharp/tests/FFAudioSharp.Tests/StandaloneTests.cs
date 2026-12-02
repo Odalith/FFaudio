@@ -189,6 +189,19 @@ public class StandaloneTests
         Assert.Equal(ResultCode.File, Assert.Throws<FFAudioException>(() => new Decoder(Fixtures.Path("does_not_exist.flac"))).Code);
 
         var w = Waveform.Analyze(Fixtures.Path("sine_1k_half.wav"), 50);
+        try
+        {
+            using var a = Fingerprint.Analyze(Fixtures.Path("long_6s.flac"), 0);
+            using var b = Fingerprint.Analyze(Fixtures.Path("long_6s.flac"), 0);
+            Assert.True(a.Raw.Length > 10);
+            Assert.False(string.IsNullOrEmpty(a.Text));
+            Assert.InRange(a.Duration, 5.95, 6.05);
+            Assert.Equal((1.0, 0.0), a.Compare(b, 1.0));
+        }
+        catch (FFAudioException e) when (e.Code == ResultCode.Unsupported)
+        {
+            // built without Chromaprint
+        }
         Assert.Equal(50, w.Max.Length);
         Assert.Equal(0.5, w.Max[10], 3);
         Assert.Equal(-0.5, w.Min[10], 3);
