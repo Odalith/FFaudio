@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include "SDL2/SDL.h"
+#include "tc_platform.h"
 #include "../lib/ffaudio.h"
 #include "../lib/ffaudio_loudness.h"
 
@@ -40,8 +40,8 @@ static const Item playlist[] = {
 #define RATE 44100
 
 static char paths[N_ITEMS][1024];
-static SDL_atomic_t next_item;   // next playlist item to queue
-static SDL_atomic_t ended, errors;
+static FfAtomic next_item;   // next playlist item to queue
+static FfAtomic ended, errors;
 
 static void queue(const int i) {
     AuPlayOptions *o = au_play_options_create();
@@ -53,14 +53,14 @@ static void queue(const int i) {
 
 static void on_prepare_next(int32_t handle, void *user) {
     (void)handle; (void)user;
-    const int i = SDL_AtomicAdd(&next_item, 1);
+    const int i = ffa_fetch_add(&next_item, 1);
     if (i < N_ITEMS) queue(i);
 }
 
 static void on_eof(bool skip, bool error, int32_t handle, void *user) {
     (void)skip; (void)handle; (void)user;
-    if (error) SDL_AtomicAdd(&errors, 1);
-    SDL_AtomicAdd(&ended, 1);
+    if (error) ffa_fetch_add(&errors, 1);
+    ffa_fetch_add(&ended, 1);
 }
 
 static void on_log(const char *message, int64_t request, enum AU_LOG_LEVEL level, void *user) {
@@ -157,17 +157,17 @@ int main(int argc, char **argv) {
     au_set_crossfade(&xf);
     const AuReplayGainSettings rg = { .mode = AU_REPLAYGAIN_TRACK };
     au_set_replaygain(&rg);
-    SDL_AtomicSet(&next_item, 2);
+    ffa_store(&next_item, 2);
     queue(0);
     queue(1);
 
-    const Uint32 deadline = SDL_GetTicks() + 60000;
-    while (SDL_AtomicGet(&ended) < N_ITEMS && (Sint32)(deadline - SDL_GetTicks()) > 0) SDL_Delay(20);
-    SDL_Delay(400); // the tail reaches the device
+    const uint32_t deadline = tc_ticks() + 60000;
+    while (ffa_load(&ended) < N_ITEMS && (int32_t)(deadline - tc_ticks()) > 0) ffa_sleep_ms(20);
+    ffa_sleep_ms(400); // the tail reaches the device
     au_shutdown();
-    if (SDL_AtomicGet(&ended) < N_ITEMS || SDL_AtomicGet(&errors)) {
-        fprintf(stderr, "%d of %d tracks ended, %d with errors\n", SDL_AtomicGet(&ended), N_ITEMS,
-                SDL_AtomicGet(&errors));
+    if (ffa_load(&ended) < N_ITEMS || ffa_load(&errors)) {
+        fprintf(stderr, "%d of %d tracks ended, %d with errors\n", ffa_load(&ended), N_ITEMS,
+                ffa_load(&errors));
         return 2;
     }
 

@@ -55,10 +55,7 @@
 #include "once.h"
 #include "numbers.h"
 #include "ffaudio_loudness.h"
-#include "SDL2/SDL_atomic.h"
-#include "SDL2/SDL_filesystem.h"
-#include "SDL2/SDL_mutex.h"
-#include "SDL2/SDL_stdinc.h"
+#include "threads.h"
 #include "chaos.h"
 
 #define CACHE_HEADER "ffaudio-replaygain-cache 1"
@@ -82,8 +79,8 @@ static FILE *append_file = NULL;
 static size_t file_lines = 0;           // records in the file, to decide when to compact
 static bool foreign = false;            // the file is not one this version reads: it is left alone
 
-static SDL_mutex *cache_mutex_ptr = NULL;
-static SDL_cond *cache_changed = NULL;   // broadcast when an entry is set or a measurement fails (gain_cache_wait)
+static FfMutex *cache_mutex_ptr = NULL;
+static FfCond *cache_changed = NULL;   // broadcast when an entry is set or a measurement fails (gain_cache_wait)
 static FfOnce cache_mutex_once = FF_ONCE_INIT;
 
 // Paths whose measurement failed lately, for gain_cache_wait() (guarded by the cache mutex). A waiter that misses
@@ -93,12 +90,12 @@ static char *recent_failures[RECENT_FAILURES];
 static unsigned failure_count = 0;      // failures so far; the newest is at (failure_count - 1) % RECENT_FAILURES
 
 static void create_cache_mutex(void) {
-    cache_mutex_ptr = SDL_CreateMutex(); // SDL mutexes work without SDL_Init
-    cache_changed = SDL_CreateCond();
+    cache_mutex_ptr = ffa_mutex_create(); // works before au_init()
+    cache_changed = ffa_cond_create();
 }
 
 // Created on first use, from any thread
-static SDL_mutex *cache_mutex(void) {
+static FfMutex *cache_mutex(void) {
     ff_once(&cache_mutex_once, create_cache_mutex);
     return cache_mutex_ptr;
 }
@@ -210,12 +207,7 @@ static char *default_dir(void) {
     }
     av_free(xdg);
 #endif
-    if (!dir) {
-        // Android, iOS and anything else: SDL's per-application storage directory
-        char *pref = SDL_GetPrefPath("ffaudio", "ffaudio");
-        if (pref) dir = av_strdup(pref);
-        SDL_free(pref);
-    }
+    // Anything else (Android, iOS): no default; the cache stays in memory unless au_gain_cache_set_file() names a file
     return dir;
 }
 
@@ -698,14 +690,14 @@ static int append_record(const char *record, const size_t len) {
 bool gain_cache_lookup(const char *path, AuReplayGain *out) {
     CHAOS("gain_cache_lookup");
     if (!path || !path[0]) return false;
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return false;
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     ensure_loaded();
     Entry **slot = find_slot(path, hash_path(path));
     const bool found = slot && *slot;
     if (found && out) *out = (*slot)->rg;
-    SDL_UnlockMutex(m);
+    ffa_mutex_unlock(m);
     return found;
 }
 
@@ -715,12 +707,12 @@ bool gain_cache_lookup(const char *path, AuReplayGain *out) {
 
 int au_gain_cache_set_file(const char *path) {
     CHAOS("au_gain_cache_set_file");
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return AU_ERR_SDL;
     char *copy = path ? av_strdup(path) : NULL;
     if (path && !copy) return AU_ERR_NO_MEMORY;
 
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     close_append();
     close_file_lock(); // it belongs to the old file
     table_clear();
@@ -731,7 +723,7 @@ int au_gain_cache_set_file(const char *path) {
     foreign = false;
     file_lines = 0;
     ensure_loaded();
-    SDL_UnlockMutex(m);
+    ffa_mutex_unlock(m);
 
     ff_gain_cache_changed(NULL);
     return AU_OK;
@@ -739,29 +731,29 @@ int au_gain_cache_set_file(const char *path) {
 
 int au_gain_cache_get_file(char *buf, const size_t size) {
     if (!buf || !size) return AU_ERR_INVALID_ARGUMENT;
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return AU_ERR_SDL;
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     ensure_loaded();
     const char *p = file_path ? file_path : "";
     const size_t len = strlen(p);
     const int ret = len < size ? (int)len : AU_ERR_INVALID_ARGUMENT;
     if (len < size) memcpy(buf, p, len + 1);
-    SDL_UnlockMutex(m);
+    ffa_mutex_unlock(m);
     return ret;
 }
 
 int au_gain_cache_reload(void) {
     CHAOS("au_gain_cache_reload");
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return AU_ERR_SDL;
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     close_append();
     table_clear();
     loaded = false;
     foreign = false;
     ensure_loaded();
-    SDL_UnlockMutex(m);
+    ffa_mutex_unlock(m);
     ff_gain_cache_changed(NULL);
     return AU_OK;
 }
@@ -769,7 +761,7 @@ int au_gain_cache_reload(void) {
 int au_gain_cache_set(const char *path, const AuReplayGain *rg) {
     CHAOS("au_gain_cache_set");
     if (!path || !path[0] || !rg) return AU_ERR_INVALID_ARGUMENT;
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return AU_ERR_SDL;
 
     AVBPrint bp;
@@ -780,12 +772,12 @@ int au_gain_cache_set(const char *path, const AuReplayGain *rg) {
         return AU_ERR_NO_MEMORY;
     }
 
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     ensure_loaded();
     int ret = table_set(path, rg);
     if (ret == AU_OK && append_record(bp.str, bp.len) != AU_OK) ret = AU_ERR_NOT_SAVED; // kept in memory only
-    if (cache_changed) SDL_CondBroadcast(cache_changed);
-    SDL_UnlockMutex(m);
+    if (cache_changed) ffa_cond_broadcast(cache_changed);
+    ffa_mutex_unlock(m);
     av_bprint_finalize(&bp, NULL);
 
     ff_gain_cache_changed(path);
@@ -793,26 +785,26 @@ int au_gain_cache_set(const char *path, const AuReplayGain *rg) {
 }
 
 unsigned gain_cache_failure_mark(void) {
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return 0;
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     const unsigned mark = failure_count;
-    SDL_UnlockMutex(m);
+    ffa_mutex_unlock(m);
     return mark;
 }
 
 void gain_cache_note_failure(const char *path) {
     CHAOS("gain_cache_note_failure");
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m || !path) return;
     char *copy = av_strdup(path);
     if (!copy) return; // the waiter times out instead
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     char **slot = &recent_failures[failure_count++ % RECENT_FAILURES];
     av_free(*slot);
     *slot = copy;
-    if (cache_changed) SDL_CondBroadcast(cache_changed);
-    SDL_UnlockMutex(m);
+    if (cache_changed) ffa_cond_broadcast(cache_changed);
+    ffa_mutex_unlock(m);
 }
 
 // cache mutex held
@@ -826,22 +818,22 @@ static bool failed_since(const char *path, const unsigned mark) {
 GainWait gain_cache_wait(const char *path, const int timeout_ms, FfAtomic *abort, const unsigned mark) {
     CHAOS("gain_cache_wait");
     if (!path || !path[0]) return GAIN_WAIT_FAILED;
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return GAIN_WAIT_FAILED;
-    const Uint32 deadline = SDL_GetTicks() + (Uint32)(timeout_ms > 0 ? timeout_ms : 0);
+    const uint64_t deadline = ffa_ticks_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 0);
     GainWait result;
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     ensure_loaded();
     for (;;) {
         Entry **slot = find_slot(path, hash_path(path));
         if (slot && *slot) { result = GAIN_WAIT_CACHED; break; }
         if (failed_since(path, mark)) { result = GAIN_WAIT_FAILED; break; }
         if (abort && ffa_load(abort)) { result = GAIN_WAIT_ABORTED; break; }
-        const Sint32 left = (Sint32)(deadline - SDL_GetTicks());
+        const int64_t left = (int64_t)(deadline - ffa_ticks_ms());
         if (left <= 0) { result = GAIN_WAIT_TIMEOUT; break; }
-        SDL_CondWaitTimeout(cache_changed, m, (Uint32)(left < 20 ? left : 20)); // re-check abort regularly
+        ffa_cond_wait_ms(cache_changed, m, (int)(left < 20 ? left : 20)); // re-check abort regularly
     }
-    SDL_UnlockMutex(m);
+    ffa_mutex_unlock(m);
     return result;
 }
 
@@ -852,7 +844,7 @@ bool au_gain_cache_get(const char *path, AuReplayGain *out) {
 int au_gain_cache_remove(const char *path) {
     CHAOS("au_gain_cache_remove");
     if (!path || !path[0]) return AU_ERR_INVALID_ARGUMENT;
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return AU_ERR_SDL;
 
     AVBPrint bp;
@@ -861,12 +853,12 @@ int au_gain_cache_remove(const char *path) {
     put_path(&bp, path);
     av_bprint_chars(&bp, '\n', 1);
 
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     ensure_loaded();
     const bool removed = table_remove(path);
     int ret = removed ? AU_OK : AU_ERR_NOTHING_TO_DO;
     if (removed && (!av_bprint_is_complete(&bp) || append_record(bp.str, bp.len) != AU_OK)) ret = AU_ERR_NOT_SAVED;
-    SDL_UnlockMutex(m);
+    ffa_mutex_unlock(m);
     av_bprint_finalize(&bp, NULL);
 
     if (removed) ff_gain_cache_changed(path);
@@ -875,9 +867,9 @@ int au_gain_cache_remove(const char *path) {
 
 int au_gain_cache_clear(void) {
     CHAOS("au_gain_cache_clear");
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return AU_ERR_SDL;
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     ensure_loaded();
     table_clear();
     int ret = AU_OK;
@@ -889,28 +881,28 @@ int au_gain_cache_clear(void) {
             release_file_lock(locked);
         }
     }
-    SDL_UnlockMutex(m);
+    ffa_mutex_unlock(m);
     ff_gain_cache_changed(NULL);
     return ret;
 }
 
 int au_gain_cache_count(void) {
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return 0;
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     ensure_loaded();
     const int n = (int)n_entries;
-    SDL_UnlockMutex(m);
+    ffa_mutex_unlock(m);
     return n;
 }
 
 int au_gain_cache_foreach(const AuGainCacheVisitorFn visitor, void *user) {
     if (!visitor) return 0;
-    SDL_mutex *m = cache_mutex();
+    FfMutex *m = cache_mutex();
     if (!m) return 0;
 
     // Copy first so the visitor can use the cache without deadlocking
-    SDL_LockMutex(m);
+    ffa_mutex_lock(m);
     ensure_loaded();
     const size_t n = n_entries;
     Entry *copy = n ? av_malloc_array(n, sizeof(Entry)) : NULL;
@@ -923,7 +915,7 @@ int au_gain_cache_foreach(const AuGainCacheVisitorFn visitor, void *user) {
             k++;
         }
     }
-    SDL_UnlockMutex(m);
+    ffa_mutex_unlock(m);
 
     int visited = 0;
     bool go = true;

@@ -72,6 +72,22 @@ set(FFAUDIO_PUBLIC_HEADERS
         lib/ffaudio_meters.h
         lib/ffaudio_decoder.h)
 
+# Threads, locks and clocks (lib/threads.h): an object library, because the tests use them too and the shared library
+# does not export them. Debug, sanitizer and chaos builds check the locks (a relock or a foreign unlock aborts).
+if(WIN32)
+    add_library(ffaudio_threads OBJECT lib/threads_win32.c)
+else()
+    add_library(ffaudio_threads OBJECT lib/threads_posix.c)
+endif()
+set_target_properties(ffaudio_threads PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+target_compile_options(ffaudio_threads PRIVATE ${FFAUDIO_WARNINGS} ${SAN_FLAGS})
+if(CMAKE_BUILD_TYPE MATCHES "Debug" OR FFAUDIO_CHAOS OR (FFAUDIO_SANITIZER AND NOT FFAUDIO_SANITIZER STREQUAL "none"))
+    target_compile_definitions(ffaudio_threads PRIVATE FFAUDIO_CHECKED_LOCKS)
+endif()
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+endif()
+
 # Shared only (static builds were dropped in 4.0): one copy of the player's process-wide state, and FFmpeg and SDL
 # come along as the library's own dependencies
 add_library(ffaudio SHARED
@@ -103,6 +119,7 @@ add_library(ffaudio SHARED
         lib/numbers.h
         lib/network.h
         lib/once.h
+        lib/threads.h
         lib/metadata.h
         lib/track.c
         lib/track.h
@@ -130,9 +147,9 @@ target_link_libraries(ffaudio PRIVATE ${FFAUDIO_SDL2} PkgConfig::FFMPEG)
 if(UNIX)
     target_link_libraries(ffaudio PRIVATE m)
 endif()
+target_sources(ffaudio PRIVATE $<TARGET_OBJECTS:ffaudio_threads>)
 if(NOT WIN32)
-    find_package(Threads REQUIRED)
-    target_link_libraries(ffaudio PRIVATE Threads::Threads) # pthread_once
+    target_link_libraries(ffaudio PRIVATE Threads::Threads)
 endif()
 
 target_compile_definitions(ffaudio PRIVATE FFAUDIO_BUILDING)
@@ -194,14 +211,13 @@ endif()
 
 function(ffaudio_test_exe name src)
     add_executable(${name} ${src})
-    # Tests use SDL directly for timing and synchronisation
-    target_link_libraries(${name} PRIVATE ffaudio ${FFAUDIO_SDL2})
+    # Tests use ffaudio's own threads and clocks (tests/tc_platform.h), compiled in: the library does not export them
+    target_sources(${name} PRIVATE $<TARGET_OBJECTS:ffaudio_threads>)
+    target_link_libraries(${name} PRIVATE ffaudio)
     if(UNIX)
-        target_link_libraries(${name} PRIVATE m)
+        target_link_libraries(${name} PRIVATE m Threads::Threads)
     endif()
     target_compile_options(${name} PRIVATE ${SAN_FLAGS})
-    # Plain main(): on Windows SDL.h would otherwise rename it and expect SDL2main to provide WinMain
-    target_compile_definitions(${name} PRIVATE SDL_MAIN_HANDLED)
     target_link_options(${name} PRIVATE ${SAN_FLAGS})
     set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 endfunction()
@@ -212,7 +228,6 @@ endif()
 if(FFAUDIO_BUILD_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Long-running soak test with memory sampling (Linux /proc and glibc's malloc); not part of CTest
     ffaudio_test_exe(soak tests/soak.c)
-    target_link_libraries(soak PRIVATE Threads::Threads)
 endif()
 if(FFAUDIO_BUILD_TOOLS)
     ffaudio_test_exe(loudness_scan tests/loudness_scan.c)
@@ -240,6 +255,8 @@ if(FFAUDIO_BUILD_TESTS)
     add_test(NAME test_filters COMMAND test_filters ${CMAKE_BINARY_DIR})
     ffaudio_test_exe(test_ring tests/test_ring.c)
     add_test(NAME test_ring COMMAND test_ring)
+    ffaudio_test_exe(test_threads tests/test_threads.c)
+    add_test(NAME test_threads COMMAND test_threads)
     # Renders a fixed playlist for before/after comparisons of the output; not a CTest (see the file)
     ffaudio_test_exe(golden_render tests/golden_render.c)
     # How late sleeping threads wake on this machine; CI prints it to compare runners (not a CTest)
@@ -308,6 +325,16 @@ if(FFAUDIO_BUILD_TESTS)
                     TIMEOUT ${timeout}
                     ENVIRONMENT "SDL_AUDIODRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};ASAN_OPTIONS=detect_leaks=1:abort_on_error=1;TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
         endforeach()
+
+        # The application's SDL events stay in SDL's queue: only where the application can share ffaudio's SDL
+        ffaudio_test_exe(test_sdl_events tests/test_sdl_events.c)
+        target_link_libraries(test_sdl_events PRIVATE ${FFAUDIO_SDL2})
+        target_compile_definitions(test_sdl_events PRIVATE SDL_MAIN_HANDLED)   # plain main() on Windows
+        add_test(NAME test_sdl_events COMMAND test_sdl_events ${FIXTURE_DIR})
+        set_tests_properties(test_sdl_events PROPERTIES
+                FIXTURES_REQUIRED fixtures
+                TIMEOUT ${FFAUDIO_TEST_TIMEOUT}
+                ENVIRONMENT "SDL_AUDIODRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};ASAN_OPTIONS=detect_leaks=1:abort_on_error=1;TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
 
         # The bindings (Python: bindings/python and the player in player/; C#: bindings/csharp), with the library just
         # built. Not with a sanitizer: an instrumented library can not be loaded into a runtime that is not.

@@ -25,7 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <SDL.h>
+#include "threads.h"
 #include "once.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -79,7 +79,7 @@ static void chaos_init(void) {
 
 static uint32_t next_random(const char *where) {
     if (!rng_state) {   // per thread, from the seed and the thread
-        rng_state = ((uint64_t)chaos_seed << 32) ^ (uint64_t)SDL_ThreadID() ^ 0x9E3779B97F4A7C15ull;
+        rng_state = ((uint64_t)chaos_seed << 32) ^ (uint64_t)ffa_thread_self() ^ 0x9E3779B97F4A7C15ull;
         if (!rng_state) rng_state = 1;
     }
     // A little of the point's name, so different points of one thread get different sequences
@@ -111,7 +111,7 @@ void ff_chaos_point(const char *where, const int realtime) {
     const uint32_t r = next_random(where);
     if (r % 100 >= chaos_percent) return;
     unsigned max = chaos_max_us;
-    if (realtime) max = SDL_min(max / 20, 300u);
+    if (realtime) max = max / 20 < 300u ? max / 20 : 300u;
     if (max) sleep_us((r >> 8) % (max + 1));
 }
 #endif

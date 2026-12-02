@@ -106,17 +106,17 @@ static void test_errors_and_timeouts(void) {
     // A closed port: Linux refuses at once, Windows retries the connection for a few seconds first
     char refused[64];
     snprintf(refused, sizeof(refused), "http://127.0.0.1:%d/files/s44_stereo.flac", ts_closed_port());
-    const uint32_t r0 = SDL_GetTicks();
+    const uint32_t r0 = tc_ticks();
     play_and_wait(refused, NULL, 2, 20000);
-    printf("   refused connection: ended after %u ms\n", SDL_GetTicks() - r0);
+    printf("   refused connection: ended after %u ms\n", tc_ticks() - r0);
     CHECK(tc_snapshot().eof_error == 2);
 
     // A server that never answers: the timeout ends the track
     const AuNetworkSettings quick = { .timeout_seconds = 1 };
     CHECK(au_set_network(&quick) == AU_OK);
-    const uint32_t t0 = SDL_GetTicks();
+    const uint32_t t0 = tc_ticks();
     play_and_wait(url("/hang"), NULL, 3, 6000);
-    const uint32_t took = SDL_GetTicks() - t0;
+    const uint32_t took = tc_ticks() - t0;
     printf("   no answer: ended after %u ms (timeout 1 s)\n", took);
     CHECK(tc_snapshot().eof_error == 3);
     CHECK(took >= 900 && took < 5000);
@@ -126,10 +126,10 @@ static void test_errors_and_timeouts(void) {
     CHECK(au_set_network(&slow) == AU_OK);
     au_play(url("/hang"), NULL);
     tc_sleep_ms(300);
-    const uint32_t t1 = SDL_GetTicks();
+    const uint32_t t1 = tc_ticks();
     au_stop();
     CHECK(TC_WAIT_FIELD(eof, 4, 3000));
-    printf("   stopped while connecting: %u ms\n", SDL_GetTicks() - t1);
+    printf("   stopped while connecting: %u ms\n", tc_ticks() - t1);
     CHECK(au_set_network(NULL) == AU_OK);
 
     const AuNetworkSettings bad = { .timeout_seconds = -1 };
@@ -246,10 +246,10 @@ static void test_preroll(void) {
     CHECK(au_set_network(&net) == AU_OK);
     char path[64];
     snprintf(path, sizeof(path), "/live/live.mp3?bps=%d", 2 * LIVE_BPS);
-    const uint32_t t0 = SDL_GetTicks();
+    const uint32_t t0 = tc_ticks();
     au_play(url(path), NULL);
     CHECK(TC_WAIT_FIELD(started, 1, 8000));
-    const uint32_t took = SDL_GetTicks() - t0;
+    const uint32_t took = tc_ticks() - t0;
     const TcEvents e = tc_snapshot();
     printf("   first sample after %u ms; buffering on %d, off %d\n", took, e.buffering_on, e.buffering_off);
     CHECK(took >= 600);
@@ -270,10 +270,10 @@ static void test_stall(void) {
     CHECK(au_set_network(&net) == AU_OK);
     char path[64];
     snprintf(path, sizeof(path), "/live/live.mp3?bps=%d", LIVE_BPS * 6 / 10);
-    const uint32_t t0 = SDL_GetTicks();
+    const uint32_t t0 = tc_ticks();
     au_play(url(path), NULL);
     CHECK(TC_WAIT_FIELD(buffering_on, 2, 20000));     // the start, and a stall
-    const double waited = (SDL_GetTicks() - t0) / 1000.0;
+    const double waited = (tc_ticks() - t0) / 1000.0;
     const double pos = tc_status().position;
     const TcEvents e = tc_snapshot();
     printf("   stalled after %.1f s at 0.6x: position %.2f s (at most %.2f s of audio arrived); buffering on %d, off %d\n",
@@ -385,10 +385,10 @@ static void test_failed_measurement_ends_wait(void) {
     const AuReplayGainSettings rg = { .mode = AU_REPLAYGAIN_TRACK, .measure_missing = true, .measure_wait_seconds = 8 };
     CHECK(au_set_replaygain(&rg) == AU_OK);
 
-    const uint32_t t0 = SDL_GetTicks();
+    const uint32_t t0 = tc_ticks();
     au_play(url("/live/live.mp3?n=wait"), NULL);
     CHECK(TC_WAIT_FIELD(started, 1, 15000));
-    const uint32_t ms = SDL_GetTicks() - t0;
+    const uint32_t ms = tc_ticks() - t0;
     printf("   started after %u ms (measure_wait_ms 8000, buffer 2 s)\n", ms);
     CHECK(ms < 6000);
     au_stop();
@@ -437,11 +437,11 @@ static void test_failed_urls_are_tried_again(void) {
 
 static void test_no_analysis_of_live_streams(void) {
     // It would wait forever for the end; it must give up right after probing
-    const uint32_t t0 = SDL_GetTicks();
+    const uint32_t t0 = tc_ticks();
     AuLoudness l;
     CHECK(au_loudness_analyze(url("/live/live.mp3"), NULL, &l) == AU_ERR_UNSUPPORTED);
-    printf("   refused after %u ms\n", SDL_GetTicks() - t0);
-    CHECK(SDL_GetTicks() - t0 < 5000);
+    printf("   refused after %u ms\n", tc_ticks() - t0);
+    CHECK(tc_ticks() - t0 < 5000);
     int err = 0;
     const AuMediaInfo *info = au_probe(url("/live/live.mp3"), &err);   // probing is fine
     CHECK(info && info->live);
@@ -476,11 +476,11 @@ static void test_ogg_now_playing(void) {
     // the position must go on (it went back to 0, and the change was reported at whatever position was read first)
     au_play(url("/files/chained.ogg"), NULL);
     double furthest = -1;
-    const Uint32 t0 = SDL_GetTicks();
-    while (!tc_snapshot().eof && SDL_GetTicks() - t0 < 10000) {
+    const uint32_t t0 = tc_ticks();
+    while (!tc_snapshot().eof && tc_ticks() - t0 < 10000) {
         const double pos = tc_status().position;
         if (pos > furthest) furthest = pos;
-        SDL_Delay(10);
+        ffa_sleep_ms(10);
     }
     CHECK(tc_snapshot().eof == 1);
     printf("   furthest position: %.2f s of 4\n", furthest);

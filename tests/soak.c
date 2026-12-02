@@ -132,7 +132,7 @@ static bool start_server_process(void) {
         close(fds[0]);
         TsServer srv;
         int port = 0;
-        if (SDL_Init(0) == 0 && ts_start(&srv, "")) port = srv.port;
+        if (ts_start(&srv, "")) port = srv.port;
         if (write(fds[1], &port, sizeof(port)) != (ssize_t)sizeof(port)) _exit(1);
         close(fds[1]);
         if (!port) _exit(1);

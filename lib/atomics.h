@@ -20,7 +20,7 @@
  * The atomics of ffaudio: every value one thread writes and another reads without a lock is an FfAtomic, and every
  * access goes through these functions (FfAtomic is a struct, so a plain read or write does not compile). They are the
  * compiler's own builtins in ffaudio's code, so ThreadSanitizer sees them and what they publish; SDL's atomics are
- * compiled inside SDL, out of its sight, and their ordering is SDL's (SDL 2.30's SDL_AtomicSet() is only an acquire
+ * compiled inside SDL, out of its sight, and their ordering was SDL's (SDL 2.30's SDL_AtomicSet() is only an acquire
  * barrier on GCC).
  *
  * ffa_load / ffa_store / ffa_exchange / ffa_fetch_add / ffa_cas are sequentially consistent: the default. The

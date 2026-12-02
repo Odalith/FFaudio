@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include "SDL2/SDL.h"
+#include "threads.h"
 #include "../lib/sample_ring.c"
 
 static int failures = 0;
@@ -91,7 +91,7 @@ static int producer(void *arg) {
     uint32_t frame = 0, seed = 777;
     for (int c = 0; c < CHUNKS; c++) {
         const int n = 1 + (int)(next_rand(&seed) % 3000);
-        while (!ring_has_room(&ring, (uint32_t)n)) SDL_Delay(0);
+        while (!ring_has_room(&ring, (uint32_t)n)) ffa_sleep_ms(0);
         fill(src, frame, n);
         const RingMarker info = { .serial = c, .rate = 48000, .channels = STRIDE, .pts = frame, .speed = 1 };
         ring_write(&ring, src, n, &info);
@@ -109,14 +109,14 @@ static void test_two_threads(void) {
     size_t old_floats;
     ring_set_storage(&ring, base, cap, STRIDE, cap * STRIDE, &old, &old_floats);
 
-    SDL_Thread *th = SDL_CreateThread(producer, "producer", NULL);
+    FfThread *th = ffa_thread_create(producer, "producer", NULL);
     CHECK(th != NULL);
     float *dst = malloc(2048 * STRIDE * sizeof(float));
     uint32_t expect = 0;
     int markers = 0, bad = 0;
     while (markers < CHUNKS) {
         const RingMarker *m = ring_peek(&ring);
-        if (!m) { SDL_Delay(0); continue; }
+        if (!m) { ffa_sleep_ms(0); continue; }
         // A marker is checked when reading of it starts; `markers` is the index of the current one
         if (ring_offset(&ring) == 0 && (m->serial != markers || m->start != expect || m->pts != (double)expect))
             bad++;
@@ -128,7 +128,7 @@ static void test_two_threads(void) {
         markers = (int)ring.rd;
     }
     int produced = 0;
-    SDL_WaitThread(th, &produced);
+    produced = ffa_thread_join(th);
     printf("   %d chunks, %u frames through a %u-frame ring\n", CHUNKS, expect, cap);
     CHECK(bad == 0);
     CHECK((uint32_t)produced == expect);
@@ -138,8 +138,6 @@ static void test_two_threads(void) {
 }
 
 int main(void) {
-    // No SDL_Init(): threads work without it. With real SDL2 on Linux, SDL_Init() + SDL_Quit() leaves libdbus's
-    // allocations unreferenced, which ASan reports as leaks.
     printf("-- test_single_thread\n");
     test_single_thread();
     printf("-- test_two_threads\n");

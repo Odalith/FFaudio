@@ -25,7 +25,7 @@
 
 #include <math.h>
 #include <string.h>
-#include <SDL2/SDL.h>
+#include "threads.h"
 #include "libavutil/common.h"
 #include "libavutil/mem.h"
 #include "once.h"
@@ -36,8 +36,8 @@ typedef struct Entry {
     char *s1, *s2;              // the event's strings (which ones depends on the type)
 } Entry;
 
-static SDL_mutex *mutex;
-static SDL_cond *cond;
+static FfMutex *mutex;
+static FfCond *cond;
 static FfOnce once = FF_ONCE_INIT;
 
 static Entry *ring;             // grows up to EVENT_QUEUE_CAPACITY
@@ -47,8 +47,8 @@ static bool open_;
 static Entry polled;            // the last event handed out: its strings live until the next poll
 
 static void make_sync(void) {
-    mutex = SDL_CreateMutex();
-    cond = SDL_CreateCond();
+    mutex = ffa_mutex_create();
+    cond = ffa_cond_create();
 }
 
 static bool sync_ready(void) {
@@ -85,22 +85,22 @@ static void clear_locked(void) {
 void events_open(void) {
     CHAOS("events_open");
     if (!sync_ready()) return;
-    SDL_LockMutex(mutex);
+    ffa_mutex_lock(mutex);
     clear_locked();
     open_ = true;
-    SDL_UnlockMutex(mutex);
+    ffa_mutex_unlock(mutex);
 }
 
 void events_close(void) {
     CHAOS("events_close");
     if (!sync_ready()) return;
-    SDL_LockMutex(mutex);
+    ffa_mutex_lock(mutex);
     clear_locked();
     av_freep(&ring);
     cap = 0;
     open_ = false;
-    SDL_CondBroadcast(cond);
-    SDL_UnlockMutex(mutex);
+    ffa_cond_broadcast(cond);
+    ffa_mutex_unlock(mutex);
 }
 
 // Make room for one more: grow, or drop a log event, or the oldest one
@@ -141,14 +141,14 @@ void events_push(const AuEvent *e) {
     if (a && *a && !(n.s1 = av_strdup(*a))) return;
     if (b && *b && !(n.s2 = av_strdup(*b))) { entry_free(&n); return; }
 
-    SDL_LockMutex(mutex);
+    ffa_mutex_lock(mutex);
     if (open_ && make_room_locked(e)) {
         ring[(head + count) % cap] = n;
         count++;
         n.s1 = n.s2 = NULL;
-        SDL_CondSignal(cond);
+        ffa_cond_signal(cond);
     }
-    SDL_UnlockMutex(mutex);
+    ffa_mutex_unlock(mutex);
     entry_free(&n); // when it was not queued
 }
 
@@ -177,9 +177,9 @@ static bool take_locked(AuEvent *out) {
 bool au_poll_event(AuEvent *out) {
     CHAOS("au_poll_event");
     if (!out || !sync_ready()) return false;
-    SDL_LockMutex(mutex);
+    ffa_mutex_lock(mutex);
     const bool got = take_locked(out);
-    SDL_UnlockMutex(mutex);
+    ffa_mutex_unlock(mutex);
     return got;
 }
 
@@ -187,18 +187,18 @@ bool au_wait_event(AuEvent *out, const double timeout_seconds) {
     CHAOS("au_wait_event");
     if (!out || !sync_ready()) return false;
     const bool forever = timeout_seconds < 0 || !isfinite(timeout_seconds);
-    const Uint32 deadline = SDL_GetTicks() + (forever ? 0 : (Uint32)llround(timeout_seconds * 1000));
-    SDL_LockMutex(mutex);
+    const uint64_t deadline = ffa_ticks_ms() + (forever ? 0 : (uint64_t)llround(fmax(timeout_seconds, 0.0) * 1000));
+    ffa_mutex_lock(mutex);
     bool got;
     while (!(got = take_locked(out)) && open_) {
         if (forever) {
-            SDL_CondWait(cond, mutex);
+            ffa_cond_wait(cond, mutex);
             continue;
         }
-        const Sint32 left = (Sint32)(deadline - SDL_GetTicks());
+        const int64_t left = (int64_t)(deadline - ffa_ticks_ms());
         if (left <= 0) break;
-        SDL_CondWaitTimeout(cond, mutex, (Uint32)left);
+        ffa_cond_wait_ms(cond, mutex, (int)FFMIN(left, INT32_MAX));
     }
-    SDL_UnlockMutex(mutex);
+    ffa_mutex_unlock(mutex);
     return got;
 }

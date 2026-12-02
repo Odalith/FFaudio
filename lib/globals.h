@@ -67,8 +67,7 @@
 #include "SDL2/SDL.h"
 #include "atomics.h"
 #include "sample_ring.h"
-#include "SDL2/SDL_thread.h"
-#include "SDL2/SDL_mutex.h"
+#include "threads.h"
 
 #include "ffaudio.h"
 
@@ -89,8 +88,8 @@ typedef struct PacketQueue {
     // Changed under the mutex (the cond waits on them), read without it by the decoder and the callback
     FfAtomic abort_request;
     FfAtomic serial;
-    SDL_mutex *mutex;
-    SDL_cond *cond;
+    FfMutex *mutex;
+    FfCond *cond;
 } PacketQueue;
 
 typedef struct AudioParams {
@@ -205,17 +204,17 @@ typedef struct TrackState {
     // ---- threads ----
     // The worker opens the input and decodes; for a local file it also reads it. A network stream also gets a
     // reader thread that reads ahead into audio_queue (a stalled connection must not stop decoding what is queued).
-    SDL_Thread *worker_tid;
-    SDL_Thread *reader_tid;
+    FfThread *worker_tid;
+    FfThread *reader_tid;
     FfAtomic abort_request;
     FfAtomic seek_pending;          // 1 = a seek request waits (set under seek_mutex, cleared when it is done)
-    SDL_cond *read_cond;     // wakes whoever reads (worker or reader): seeks and aborts
-    SDL_mutex *wait_mutex;
+    FfCond *read_cond;     // wakes whoever reads (worker or reader): seeks and aborts
+    FfMutex *wait_mutex;
     int32_t read_errors;                // worker: read errors in a row (local files)
     FfAtomic worker_exited;         // 1 = the worker has returned (joining it does not wait)
 
     // ---- seek requests (control thread -> read side), guarded by seek_mutex ----
-    SDL_mutex *seek_mutex;              // also guards filtergraph_str, filter_cmds, fail_* and the seek handoff below
+    FfMutex *seek_mutex;              // also guards filtergraph_str, filter_cmds, fail_* and the seek handoff below
     // Why the track ends as an error (AuEvent.data.ended): the first reason given (track_set_failure()), by the
     // worker, the reader or the control thread; end_track() reads it
     int fail_code;                      // an AU_RESULT; 0 = none given
@@ -236,8 +235,8 @@ typedef struct TrackState {
     PacketQueue audio_queue;
     Decoder audio_decoder;
     SampleRing ring;                    // decoded audio for the mixer (worker -> callback)
-    SDL_mutex *ring_mutex;              // the worker waits for room on ring_cond; the mixer never signals it,
-    SDL_cond *ring_cond;                // seeks and aborts do
+    FfMutex *ring_mutex;              // the worker waits for room on ring_cond; the mixer never signals it,
+    FfCond *ring_cond;                // seeks and aborts do
     AudioParams audio_filter_src;       // format of the frames entering the convert graph
     FilterChain convert;                // worker only: decoder format -> output format
     FilterChain user;                   // worker only: user + global filters, may be empty
@@ -278,7 +277,7 @@ typedef struct TrackState {
     bool stalled;                       // SDL callback only: ran dry while playing; fades back in when data returns
     int resume_fade, resume_fade_len;   // SDL callback only: frames left of that fade-in, and its length
     int buffering_reported;             // control thread: last state sent as AU_EVENT_BUFFERING (-1 = none yet)
-    uint32_t buffering_note_ticks;      // control thread: when it was last sent
+    uint64_t buffering_note_ticks;      // control thread: when it was last sent (ffa_ticks_ms())
     StreamMeta *stream_meta;            // guarded by seek_mutex: the read side appends, the control thread reports
     char *last_icy;                     // read side: the last ICY packet seen
     char *last_meta;                    // read side: "title\nartist" last queued, to skip repeats
@@ -447,7 +446,7 @@ typedef struct Msg {
     int32_t level;
     int32_t pause_state;            // AudioPlayer.pause_state when the command was posted
     int64_t request;
-    SDL_sem *done;                  // CMD_SHUTDOWN: posted when it is done
+    FfSem *done;                  // CMD_SHUTDOWN: posted when it is done
     struct Msg *next;
 } Msg;
 
@@ -524,7 +523,7 @@ typedef struct AudioPlayer {
     int saved_log_level;                // FFmpeg's log level before au_init(), put back by au_shutdown()
 
     // ---- published track state (TrackPub) ----
-    SDL_mutex *pub_mutex;
+    FfMutex *pub_mutex;
     TrackPub *pubs;
     int32_t n_pubs, cap_pubs;
 
@@ -533,12 +532,12 @@ typedef struct AudioPlayer {
     void *user_data;
 
     // ---- control thread ----
-    SDL_Thread *control_thread;
-    SDL_threadID control_thread_id;     // set by the control thread itself before au_init() returns
-    SDL_sem *started_sem;               // au_init() waits on it for control_thread_id
+    FfThread *control_thread;
+    FfThreadId control_thread_id;     // set by the control thread itself before au_init() returns
+    FfSem *started_sem;               // au_init() waits on it for control_thread_id
     FfAtomic shutting_down;
-    SDL_mutex *msg_mutex;
-    SDL_sem *wake_sem;                  // posted for every message and by the mixer when it raises an event
+    FfMutex *msg_mutex;
+    FfSem *wake_sem;                  // posted for every message and by the mixer when it raises an event
     Msg *msg_head;
     Msg *msg_tail;
     FfAtomic handle_count;
@@ -551,8 +550,8 @@ typedef struct AudioPlayer {
     int32_t cap_dying;
 
     // ---- output device (control thread writes, others read under format_mutex) ----
-    SDL_mutex *format_mutex;
-    SDL_cond *format_cond;              // signalled when the output format becomes available
+    FfMutex *format_mutex;
+    FfCond *format_cond;              // signalled when the output format becomes available
     bool output_ready;                  // guarded by format_mutex
     char *global_filters;               // guarded by format_mutex, applied after each track's own filters
     AU_DOWNMIX downmix;                 // guarded by format_mutex
@@ -574,14 +573,14 @@ typedef struct AudioPlayer {
     char **known_devices;               // control thread: last seen output device list
     int32_t n_known_devices;
     bool devices_checked_once;          // control thread: the first comparison only records the list
-    uint32_t devices_checked_at;        // control thread: SDL_GetTicks() of the last comparison
+    uint64_t devices_checked_at;        // control thread: ffa_ticks_ms() of the last comparison
     // Set by an SDL event watch (on whichever thread adds events to SDL's queue), taken by the control thread
     FfAtomic device_events;         // 1 = an output device was added or removed
     FfAtomic open_device;           // device_id, for the watch
     FfAtomic open_device_lost;      // 1 = the open device was removed
 
     // ---- ring storage kept between tracks (track.c), guarded by ring_pool_mutex ----
-    SDL_mutex *ring_pool_mutex;
+    FfMutex *ring_pool_mutex;
     float *ring_pool[4];
     size_t ring_pool_floats[4];
     int32_t n_ring_pool;
@@ -590,12 +589,12 @@ typedef struct AudioPlayer {
     Mixer mixer;
 
     // ---- status for getters ----
-    SDL_mutex *status_mutex;            // a mutex (not a spinlock) so ThreadSanitizer can follow it
+    FfMutex *status_mutex;            // a mutex (not a spinlock) so ThreadSanitizer can follow it
     StatusSnapshot status;
 
     // ---- meters ----
     MeterTap tap;
-    SDL_mutex *tap_mutex;               // readers and the control thread; never the callback. Taken before the device lock
+    FfMutex *tap_mutex;               // readers and the control thread; never the callback. Taken before the device lock
     FfAtomic tap_requested;         // 1 once a reader asked for the tap (CMD_ENABLE_TAP is posted once)
     bool tap_enabled;                   // control thread: the tap is kept, and remade for every output format
 } AudioPlayer;

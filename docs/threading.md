@@ -2,7 +2,7 @@
 
 This is the reference for how ffaudio's threads work together: which threads exist, what each one owns, every lock,
 condition, semaphore and lock-free channel, the order locks may be taken in, and the hand-offs that have to happen in
-a particular order. It describes the code as it is (4.1), and it is kept up to date with it.
+a particular order. It describes the code as it is (4.3), and it is kept up to date with it.
 
 **Keep it true.** A change that adds a thread, a lock, a cross-thread field or a new hand-off updates this file in
 the same commit. When code and this file disagree, one of them has a bug. The chaos build (see
@@ -98,7 +98,7 @@ flowchart LR
 | Object | Kind | Guards / signals | Taken by | Notes |
 |---|---|---|---|---|
 | `msg_mutex` | mutex | the message list `msg_head`/`msg_tail` | any thread (`msg_post()`), control thread (takes the whole list) | Held only to link or take the list. Never held while taking another lock. |
-| `wake_sem` | semaphore | wakes the control thread | `msg_post()` (every message), audio callback (when it pushed a mixer event, `m->wake_control`) | `SDL_SemPost` never blocks, so the callback may post it. |
+| `wake_sem` | semaphore | wakes the control thread | `msg_post()` (every message), audio callback (when it pushed a mixer event, `m->wake_control`) | `ffa_sem_post()` never blocks, so the callback may post it. |
 | `started_sem` | semaphore | `control_thread_id` is set | control thread posts once, `au_init()` waits | Lets callbacks recognise the control thread (`on_control_thread()`). |
 | `Msg.done` (shutdown) | semaphore | `CMD_SHUTDOWN` is complete | `au_shutdown()` waits, control thread posts (`finish_sync()`) | The only API call that waits. |
 | **device lock** (`lock_mixer()` = `SDL_LockAudioDevice`) | SDL's lock | `Mixer` slots and every field the callback reads besides atomics: `current`, `next`, `outgoing`, fades, `events[]`, `n_events`, the tap's `buf`/`frames`/`channels`/`rate`/`gen`, `TrackState.fade_reason` | audio callback (held by SDL for the whole callback), control thread | Held briefly. Nothing is waited for under it; the control thread never takes another lock while holding it. |
@@ -129,6 +129,29 @@ flowchart LR
 | scan `lock` + `wake` cond (created once) | `gain_scan.c` | the job list and index, `workers[]` (thread, job, `exited`), `config`, `pending`, `failed[]` | API calls, scan workers. Workers wait on `wake`; `au_gain_scan_stop()` sets `stopping`, broadcasts, joins after releasing it (refused on a scan worker: `on_cached` would join its own thread). `au_set_gain_scan()` never joins. Held while `request()` asks the cache whether a path is stored (`au_gain_cache_get()`) and while dropping jobs, which notes failures in the cache (scan `lock` → cache mutex). |
 | network settings `lock` (created once) | `network.c` | `AuNetworkSettings settings` | any thread; copied out under it (`network_config()`). Leaf. |
 | `FfOnce` flags | `once.h` users | one-time creation of the static mutexes above, the C locale (`numbers.c`) | `pthread_once` / `InitOnceExecuteOnce`. |
+
+## Primitives
+
+Threads, mutexes, conditions, semaphores and clocks are ffaudio's own since 4.3 (`lib/threads.h`): pthreads on Linux,
+macOS and other POSIX systems (`threads_posix.c`), Win32's SRW locks, condition variables, semaphores and
+`_beginthreadex` on Windows (`threads_win32.c`; not winpthreads, whose static initialisers failed under concurrent
+first use in soxr's check). Before 4.3 they were SDL's; SDL is now only an audio output. What changed with the move:
+
+- **Mutexes are not recursive.** SDL's (and `SDL_LockAudioDevice()`) were. A path that takes a lock it already holds
+  deadlocks; builds with checked locks (Debug, sanitizers, chaos: `FFAUDIO_CHECKED_LOCKS`) abort instead, as on an
+  unlock by a thread that does not hold the lock. `scripts/dev/lock_scan.py` reports such paths (`RELOCK`, exit 1).
+- **Semaphores never take a lock to post** (`sem_post`, macOS `dispatch_semaphore_signal`, Windows
+  `ReleaseSemaphore`). SDL2 built macOS semaphores from a mutex and a condition, so the callback's post took a lock.
+- **Timeouts use monotonic clocks** (`CLOCK_MONOTONIC` conditions and `sem_clockwait` on Linux, relative waits on
+  macOS and Windows), and `ffa_ticks_ms()` is 64 bits: no wrap arithmetic.
+- **Threads start with the asynchronous signals blocked** that SDL2 blocked (HUP, INT, QUIT, PIPE, ALRM, TERM, CHLD,
+  WINCH, VTALRM, PROF): they are blocked around `pthread_create()`, so the application's threads receive them. Thread
+  names as before (`ffa_control`, `ffa_track_<n>`, `ffa_read_<n>`, `ffa_gain_scan`); default stack sizes; the scan
+  workers lower their priority (`ffa_thread_set_low_priority()`: nice 19 on Linux).
+- SDL's thread hints (`SDL_HINT_THREAD_STACK_SIZE` and the like) no longer apply to ffaudio's threads.
+
+The tests use the same layer (`tests/tc_platform.h`; an object library compiled into each test, as the shared library
+does not export it), and `tests/test_threads.c` checks it.
 
 ## Atomics and lock-free values
 
@@ -192,7 +215,7 @@ Rules:
 4. Getters take `status_mutex` and `tap_mutex` one after the other, never nested (`au_get_levels()` releases the
    status before it takes the tap).
 5. A thread never waits for another thread while holding a lock that thread needs. The waits that join threads
-   (`SDL_WaitThread`) happen with no ffaudio lock held: the worker joins its reader, the control thread destroys
+   (`ffa_thread_join()`) happen with no ffaudio lock held: the worker joins its reader, the control thread destroys
    tracks only once `worker_exited` says the worker has returned, `au_gain_scan_stop()` joins scan workers after
    releasing the scan lock.
 
@@ -341,7 +364,7 @@ failure, opening, seek, callback end) and at the entry of the functions of the o
 The audio callback (`sdl_audio_callback()` and everything it calls in `output.c` and `track_pull()` /
 `track_ready()` / `track_drop_stale()` / `track_has_audio()` in `track.c`):
 
-- never blocks: its only lock is `SDL_TryLockMutex(status_mutex)`; it only uses atomics otherwise;
+- never blocks: its only lock is `ffa_mutex_trylock(status_mutex)`; it only uses atomics otherwise;
 - never allocates or frees;
 - posts `wake_sem` (never blocks) only when it pushed a mixer event;
 - never calls `ff_log()` (which allocates and takes `msg_mutex`) or any FFmpeg function;

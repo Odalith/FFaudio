@@ -22,10 +22,10 @@
  *
  *   timer_jitter [iterations]      (default 400 per measurement)
  *
- * Three ways ffaudio's threads wait, each measured idle and with every CPU kept busy:
- *   delay      SDL_Delay(5 ms), as SDL's dummy and disk audio drivers pace their callback
- *   timeout    SDL_SemWaitTimeout(5 ms) that nobody posts, as the control thread's idle wake
- *   wake       the time from SDL_SemPost() in one thread to the waiting thread running, as the audio callback
+ * Three ways ffaudio's threads wait (lib/threads.h), each measured idle and with every CPU kept busy:
+ *   delay      ffa_sleep_ms(5), as a paced render loop sleeps (and SDL's dummy and disk drivers, much the same)
+ *   timeout    ffa_sem_wait_ms(5) that nobody posts, as the control thread's idle wake
+ *   wake       the time from ffa_sem_post() in one thread to the waiting thread running, as the audio callback
  *              waking the control thread
  * Prints the lateness (beyond the 5 ms asked for; for wake, the whole latency) as percentiles in microseconds, and
  * how many were later than 5 ms and 20 ms (a 2048-frame audio buffer at 48 kHz lasts 43 ms).
@@ -33,13 +33,40 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <SDL2/SDL.h>
+#include "tc_platform.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 static int n_iter = 400;
-static double ticks_per_us;
-static SDL_atomic_t busy_stop;
+static FfAtomic busy_stop;
 
-static double now_us(void) { return (double)SDL_GetPerformanceCounter() / ticks_per_us; }
+static double now_us(void) { return ffa_now_seconds() * 1e6; }
+
+static int cpu_count(void) {
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return (int)si.dwNumberOfProcessors;
+#else
+    const long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int)n : 1;
+#endif
+}
+
+static const char *platform(void) {
+#if defined(_WIN32)
+    return "Windows";
+#elif defined(__APPLE__)
+    return "macOS";
+#elif defined(__linux__)
+    return "Linux";
+#else
+    return "POSIX";
+#endif
+}
 
 static int cmp_double(const void *a, const void *b) {
     const double x = *(const double *)a, y = *(const double *)b;
@@ -61,7 +88,7 @@ static void measure_delay(const char *phase) {
     double *v = malloc(sizeof(double) * (size_t)n_iter);
     for (int i = 0; i < n_iter; i++) {
         const double t0 = now_us();
-        SDL_Delay(5);
+        ffa_sleep_ms(5);
         v[i] = now_us() - t0 - 5000;
     }
     char name[64];
@@ -71,22 +98,22 @@ static void measure_delay(const char *phase) {
 }
 
 static void measure_timeout(const char *phase) {
-    SDL_sem *sem = SDL_CreateSemaphore(0);
+    FfSem *sem = ffa_sem_create(0);
     double *v = malloc(sizeof(double) * (size_t)n_iter);
     for (int i = 0; i < n_iter; i++) {
         const double t0 = now_us();
-        SDL_SemWaitTimeout(sem, 5);
+        ffa_sem_wait_ms(sem, 5);
         v[i] = now_us() - t0 - 5000;
     }
     char name[64];
     snprintf(name, sizeof(name), "timeout 5 ms, %s", phase);
     report(name, v, n_iter);
     free(v);
-    SDL_DestroySemaphore(sem);
+    ffa_sem_destroy(sem);
 }
 
 typedef struct Wake {
-    SDL_sem *go, *done;
+    FfSem *go, *done;
     double posted_at;   // written before the post, read after the wait (the semaphore orders them)
     double *v;
 } Wake;
@@ -94,69 +121,59 @@ typedef struct Wake {
 static int waiter(void *arg) {
     Wake *w = arg;
     for (int i = 0; i < n_iter; i++) {
-        SDL_SemWait(w->go);
+        ffa_sem_wait(w->go);
         w->v[i] = now_us() - w->posted_at;
-        SDL_SemPost(w->done);
+        ffa_sem_post(w->done);
     }
     return 0;
 }
 
 static void measure_wake(const char *phase) {
-    Wake w = { SDL_CreateSemaphore(0), SDL_CreateSemaphore(0), 0, malloc(sizeof(double) * (size_t)n_iter) };
-    SDL_Thread *t = SDL_CreateThread(waiter, "waiter", &w);
+    Wake w = { ffa_sem_create(0), ffa_sem_create(0), 0, malloc(sizeof(double) * (size_t)n_iter) };
+    FfThread *t = ffa_thread_create(waiter, "waiter", &w);
     for (int i = 0; i < n_iter; i++) {
-        SDL_Delay(2);   // let the waiter go to sleep
+        ffa_sleep_ms(2);   // let the waiter go to sleep
         w.posted_at = now_us();
-        SDL_SemPost(w.go);
-        SDL_SemWait(w.done);
+        ffa_sem_post(w.go);
+        ffa_sem_wait(w.done);
     }
-    SDL_WaitThread(t, NULL);
+    ffa_thread_join(t);
     char name[64];
     snprintf(name, sizeof(name), "wake after post, %s", phase);
     report(name, w.v, n_iter);
     free(w.v);
-    SDL_DestroySemaphore(w.go);
-    SDL_DestroySemaphore(w.done);
+    ffa_sem_destroy(w.go);
+    ffa_sem_destroy(w.done);
 }
 
 static int burn(void *arg) {
     (void)arg;
     volatile unsigned x = 1;
-    while (!SDL_AtomicGet(&busy_stop)) x = x * 1664525u + 1013904223u;
+    while (!ffa_load(&busy_stop)) x = x * 1664525u + 1013904223u;
     return 0;
 }
 
 int main(int argc, char **argv) {
     if (argc > 1) n_iter = atoi(argv[1]) > 10 ? atoi(argv[1]) : 10;
-    SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_TIMER) != 0) {
-        fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
-        return 1;
-    }
-    ticks_per_us = (double)SDL_GetPerformanceFrequency() / 1e6;
-    const int cpus = SDL_GetCPUCount();
-    SDL_version v;
-    SDL_GetVersion(&v);   // the library loaded, not the headers built against
-    printf("timer jitter: %s, %d CPUs, SDL %d.%d.%d, %d iterations each\n", SDL_GetPlatform(), cpus, v.major, v.minor,
-           v.patch, n_iter);
+    const int cpus = cpu_count();
+    printf("timer jitter: %s, %d CPUs, %d iterations each\n", platform(), cpus, n_iter);
 
     measure_delay("idle");
     measure_timeout("idle");
     measure_wake("idle");
 
     // Every CPU busy, as when the tests decode, resample and mix at once
-    SDL_Thread *burners[64];
+    FfThread *burners[64];
     const int n_burn = cpus < 64 ? cpus : 64;
-    SDL_AtomicSet(&busy_stop, 0);
-    for (int i = 0; i < n_burn; i++) burners[i] = SDL_CreateThread(burn, "burn", NULL);
+    ffa_store(&busy_stop, 0);
+    for (int i = 0; i < n_burn; i++) burners[i] = ffa_thread_create(burn, "burn", NULL);
     char phase[32];
     snprintf(phase, sizeof(phase), "%d busy", n_burn);
     measure_delay(phase);
     measure_timeout(phase);
     measure_wake(phase);
-    SDL_AtomicSet(&busy_stop, 1);
-    for (int i = 0; i < n_burn; i++) SDL_WaitThread(burners[i], NULL);
+    ffa_store(&busy_stop, 1);
+    for (int i = 0; i < n_burn; i++) ffa_thread_join(burners[i]);
 
-    SDL_Quit();
     return 0;
 }

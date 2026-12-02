@@ -530,7 +530,7 @@ static void publish_status(AudioPlayer *ap, const bool advancing, const int fram
     s.handle = t ? t->handle : 0;
     s.position = t ? t->position : -1;
     s.duration = t ? track_duration(t) : -1;
-    s.callback_time = (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
+    s.callback_time = ffa_now_seconds();
     s.advancing = advancing;
     s.speed = t ? t->play_speed : 1.0;
     s.period = m->rate > 0 ? (double)frames / m->rate : 0;
@@ -539,9 +539,9 @@ static void publish_status(AudioPlayer *ap, const bool advancing, const int fram
     s.tap_gen = ap->tap.gen;
     // Never waits: while a getter holds the lock (a copy of a few bytes), this period's status is skipped and the
     // next one, a period later, is published instead
-    if (SDL_TryLockMutex(ap->status_mutex) == 0) {
+    if (ffa_mutex_trylock(ap->status_mutex)) {
         ap->status = s;
-        SDL_UnlockMutex(ap->status_mutex);
+        ffa_mutex_unlock(ap->status_mutex);
     }
 }
 
@@ -589,7 +589,7 @@ static void sdl_audio_callback(void *opaque, Uint8 *stream, int len) {
     // blocks; otherwise it comes by itself every CONTROL_PLAYING_MS
     if (m->wake_control) {
         m->wake_control = false;
-        SDL_SemPost(ap->wake_sem);
+        ffa_sem_post(ap->wake_sem);
     }
 }
 /* RT-END */
@@ -635,10 +635,10 @@ void output_close(AudioPlayer *ap) {
     }
     ap->device_running = false;
 
-    SDL_LockMutex(ap->format_mutex);
+    ffa_mutex_lock(ap->format_mutex);
     ap->output_ready = false;
     av_freep(&ap->device_in_use);
-    SDL_UnlockMutex(ap->format_mutex);
+    ffa_mutex_unlock(ap->format_mutex);
 
     av_freep(&ap->mixer.mix_buf);
     av_freep(&ap->mixer.voice_buf);
@@ -736,7 +736,7 @@ int output_open(AudioPlayer *ap, const bool use_default, const char *device_name
     ffa_store(&ap->open_device, (int)id);
     ap->device_running = false;
 
-    SDL_LockMutex(ap->format_mutex);
+    ffa_mutex_lock(ap->format_mutex);
     ap->audio_target.freq = obtained.freq;
     av_channel_layout_uninit(&ap->audio_target.ch_layout);
     ap->audio_target.ch_layout = sdl_channel_layout(obtained.channels);
@@ -745,8 +745,8 @@ int output_open(AudioPlayer *ap, const bool use_default, const char *device_name
     av_free(ap->device_in_use);
     ap->device_in_use = in_use;
     in_use = NULL;
-    SDL_CondBroadcast(ap->format_cond);
-    SDL_UnlockMutex(ap->format_mutex);
+    ffa_cond_broadcast(ap->format_cond);
+    ffa_mutex_unlock(ap->format_mutex);
 
     ff_log(AU_LOG_INFO, "Opened audio device '%s': %d Hz, %d channels, format 0x%x, %d frames per buffer",
            use_default ? "system default" : device_name, obtained.freq, obtained.channels, obtained.format, obtained.samples);

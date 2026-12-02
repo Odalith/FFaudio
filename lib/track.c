@@ -75,9 +75,9 @@ static int decode_interrupt_cb(void *ctx) {
 // Seconds of audio in the packet queue (0 when the packets have no durations)
 static double queued_seconds(const TrackState *t) {
     PacketQueue *q = (PacketQueue *)&t->audio_queue;
-    SDL_LockMutex(q->mutex);
+    ffa_mutex_lock(q->mutex);
     const int64_t d = q->duration;
-    SDL_UnlockMutex(q->mutex);
+    ffa_mutex_unlock(q->mutex);
     return t->audio_st ? d * av_q2d(t->audio_st->time_base) : 0;
 }
 
@@ -101,7 +101,7 @@ static void push_stream_meta(TrackState *t, const double position, const char *t
     m->position = position;
     m->title = text_to_utf8(title ? title : "");
     m->artist = artist && artist[0] ? text_to_utf8(artist) : NULL;
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     int n = 0;
     StreamMeta **tail = &t->stream_meta;
     while (*tail) { tail = &(*tail)->next; n++; }
@@ -112,7 +112,7 @@ static void push_stream_meta(TrackState *t, const double position, const char *t
         old->next = NULL;
         free_stream_meta(old);
     }
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
 }
 
 // "StreamTitle='Artist - Title';StreamUrl='...';" -> title (and artist when there is " - ")
@@ -237,34 +237,34 @@ static void update_buffering(TrackState *t) {
 }
 
 static int queue_byte_size(PacketQueue *q) {
-    SDL_LockMutex(q->mutex);
+    ffa_mutex_lock(q->mutex);
     const int size = q->size;
-    SDL_UnlockMutex(q->mutex);
+    ffa_mutex_unlock(q->mutex);
     return size;
 }
 
 static void wait_ms(TrackState *t, int ms) {
-    SDL_LockMutex(t->wait_mutex);
+    ffa_mutex_lock(t->wait_mutex);
     if (!ffa_load(&t->abort_request))
-        SDL_CondWaitTimeout(t->read_cond, t->wait_mutex, ms);
-    SDL_UnlockMutex(t->wait_mutex);
+        ffa_cond_wait_ms(t->read_cond, t->wait_mutex, ms);
+    ffa_mutex_unlock(t->wait_mutex);
 }
 
 static void wake_read_side(TrackState *t) {
     CHAOS("wake_read_side");
-    SDL_LockMutex(t->wait_mutex);
-    SDL_CondSignal(t->read_cond);
-    SDL_UnlockMutex(t->wait_mutex);
+    ffa_mutex_lock(t->wait_mutex);
+    ffa_cond_signal(t->read_cond);
+    ffa_mutex_unlock(t->wait_mutex);
 }
 
 // Whoever reads (worker or reader) waits for a seek request or an abort, or `ms` at most. The check is made under
 // wait_mutex, which the requests signal under, so none is missed.
 static void wait_for_request(TrackState *t, const int ms) {
     CHAOS("wait_for_request");
-    SDL_LockMutex(t->wait_mutex);
+    ffa_mutex_lock(t->wait_mutex);
     if (!ffa_load(&t->abort_request) && !ffa_load(&t->seek_pending))
-        SDL_CondWaitTimeout(t->read_cond, t->wait_mutex, (Uint32)ms);
-    SDL_UnlockMutex(t->wait_mutex);
+        ffa_cond_wait_ms(t->read_cond, t->wait_mutex, ms);
+    ffa_mutex_unlock(t->wait_mutex);
 }
 
 /* RT-BEGIN: runs on the audio callback (docs/threading.md, "Real-time rules"; scripts/dev/rt_lint.sh) */
@@ -327,11 +327,11 @@ TrackState *track_create(AudioPlayer *ap, const int32_t handle, const char *file
     }
 
     if (packet_queue_init(&t->audio_queue) < 0) goto fail;
-    if (!(t->ring_mutex = SDL_CreateMutex())) goto fail;
-    if (!(t->ring_cond = SDL_CreateCond())) goto fail;
-    if (!(t->read_cond = SDL_CreateCond())) goto fail;
-    if (!(t->wait_mutex = SDL_CreateMutex())) goto fail;
-    if (!(t->seek_mutex = SDL_CreateMutex())) goto fail;
+    if (!(t->ring_mutex = ffa_mutex_create())) goto fail;
+    if (!(t->ring_cond = ffa_cond_create())) goto fail;
+    if (!(t->read_cond = ffa_cond_create())) goto fail;
+    if (!(t->wait_mutex = ffa_mutex_create())) goto fail;
+    if (!(t->seek_mutex = ffa_mutex_create())) goto fail;
     return t;
 
 fail:
@@ -342,8 +342,8 @@ fail:
 int track_start(TrackState *t) {
     char name[32];
     snprintf(name, sizeof(name), "ffa_track_%d", t->handle);
-    if (!(t->worker_tid = SDL_CreateThread(track_thread, name, t))) {
-        ff_log(AU_LOG_FATAL, "SDL_CreateThread(): %s", SDL_GetError());
+    if (!(t->worker_tid = ffa_thread_create(track_thread, name, t))) {
+        ff_log(AU_LOG_FATAL, "Could not start a thread for a track: %s", strerror(errno));
         return -1;
     }
     CHAOS("create_track: worker started");
@@ -368,9 +368,9 @@ void track_stop(TrackState *t) {
     if (t->ring_mutex && t->ring_cond) wake_producer(t);
     if (t->wait_mutex && t->read_cond) wake_read_side(t);
     // A decoder waiting for an output device (ensure_convert_graph) sees the abort now instead of after 100 ms
-    SDL_LockMutex(t->ap->format_mutex);
-    SDL_CondBroadcast(t->ap->format_cond);
-    SDL_UnlockMutex(t->ap->format_mutex);
+    ffa_mutex_lock(t->ap->format_mutex);
+    ffa_cond_broadcast(t->ap->format_cond);
+    ffa_mutex_unlock(t->ap->format_mutex);
 }
 
 bool track_stopped(TrackState *t) {
@@ -384,7 +384,7 @@ void track_destroy(TrackState *t) {
     if (t->worker_tid) {
         track_stop(t);
         // The worker stops the reader thread (network) and closes the input before it returns
-        SDL_WaitThread(t->worker_tid, NULL);
+        ffa_thread_join(t->worker_tid);
         t->worker_tid = NULL;
     }
 
@@ -394,16 +394,16 @@ void track_destroy(TrackState *t) {
         ring_set_storage(&t->ring, NULL, 1, 0, 0, &old, &old_floats); // nothing reads it any more
         if (old) ring_storage_give(t->ap, old, old_floats);
     }
-    SDL_DestroyCond(t->ring_cond);
-    SDL_DestroyMutex(t->ring_mutex);
+    ffa_cond_destroy(t->ring_cond);
+    ffa_mutex_destroy(t->ring_mutex);
     if (t->audio_queue.mutex) packet_queue_destroy(&t->audio_queue);
     av_channel_layout_uninit(&t->audio_filter_src.ch_layout);
     free_stream_meta(t->stream_meta);
     av_free(t->last_icy);
     av_free(t->last_meta);
-    SDL_DestroyCond(t->read_cond);
-    SDL_DestroyMutex(t->wait_mutex);
-    SDL_DestroyMutex(t->seek_mutex);
+    ffa_cond_destroy(t->read_cond);
+    ffa_mutex_destroy(t->wait_mutex);
+    ffa_mutex_destroy(t->seek_mutex);
     au_media_info_release(t->info);
     av_free(t->filename);
     av_free(t->filtergraph_str);
@@ -422,12 +422,12 @@ void track_destroy(TrackState *t) {
 void track_request_seek(TrackState *t, double seconds) {
     CHAOS("track_request_seek");
     if (!(seconds > 0)) seconds = 0;
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     t->seek_pos = seconds;
     t->seek_req = true;
     t->pending_seek_percent = -1;
     ffa_store(&t->seek_pending, 1);
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     wake_read_side(t);
     wake_producer(t); // a local track's worker may be waiting for room in the ring: it seeks itself
 }
@@ -435,10 +435,10 @@ void track_request_seek(TrackState *t, double seconds) {
 void track_request_seek_percent(TrackState *t, const double percent) {
     CHAOS("track_request_seek_percent");
     // Resolved by the read side, which knows the duration once the file is open
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     t->pending_seek_percent = percent;
     ffa_store(&t->seek_pending, 1);
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     wake_read_side(t);
     wake_producer(t);
 }
@@ -446,18 +446,18 @@ void track_request_seek_percent(TrackState *t, const double percent) {
 void track_update_gain(TrackState *t, const bool late) {
     CHAOS("track_update_gain");
     AudioPlayer *ap = t->ap;
-    SDL_LockMutex(ap->format_mutex);
+    ffa_mutex_lock(ap->format_mutex);
     const AuReplayGainSettings cfg = ap->replaygain;
-    SDL_UnlockMutex(ap->format_mutex);
+    ffa_mutex_unlock(ap->format_mutex);
 
     // Values come from, in order: au_play_options_set_replaygain(), the ReplayGain cache, the file's tags
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     const bool known = t->info || t->has_replaygain_override;
     const bool has_override = t->has_replaygain_override;
     AuReplayGain rg = AU_REPLAYGAIN_NONE;
     if (has_override) rg = t->replaygain_override;
     else if (t->info) rg = t->info->replaygain;   // not open yet: none
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
 
     if (!known) return; // not open yet: the worker calls this again once the tags are known
     if (!has_override) {
@@ -476,9 +476,9 @@ void track_update_gain(TrackState *t, const bool late) {
 static void wait_for_measurement(TrackState *t, const AuMediaInfo *info) {
     CHAOS("wait_for_measurement");
     AudioPlayer *ap = t->ap;
-    SDL_LockMutex(ap->format_mutex);
+    ffa_mutex_lock(ap->format_mutex);
     const AuReplayGainSettings cfg = ap->replaygain;
-    SDL_UnlockMutex(ap->format_mutex);
+    ffa_mutex_unlock(ap->format_mutex);
 
     if (cfg.mode == AU_REPLAYGAIN_OFF || !cfg.measure_missing || t->has_replaygain_override) return;
     if (au_is_network_url(t->filename) && !gain_scan_measures_streams()) return; // a download
@@ -508,10 +508,10 @@ int track_set_filters(TrackState *t, const char *filters) {
     char *copy = NULL;
     if (filters && filters[0] && !(copy = av_strdup(filters)))
         return AVERROR(ENOMEM);
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     av_free(t->filtergraph_str);
     t->filtergraph_str = copy;
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     ffa_store(&t->user_filters_changed, 1);
     return 0;
 }
@@ -527,11 +527,11 @@ int track_queue_filter_command(TrackState *t, const char *target, const char *cm
         av_free(c->target); av_free(c->cmd); av_free(c->arg); av_free(c);
         return AVERROR(ENOMEM);
     }
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     FilterCmd **tail = &t->filter_cmds;
     while (*tail) tail = &(*tail)->next;
     *tail = c;
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     return 0;
 }
 
@@ -676,7 +676,7 @@ static DemuxEnd handle_demux_end(TrackState *t) {
 // A pending seek request, done by whoever reads (the worker for local files, the reader for streams)
 static void process_seek_request(TrackState *t) {
     CHAOS("process_seek_request");
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     bool fraction_ignored = false;
     if (t->pending_seek_percent >= 0) {
         if (t->duration_s >= 0) {
@@ -690,7 +690,7 @@ static void process_seek_request(TrackState *t) {
     double seek_pos = t->seek_pos;
     t->seek_req = false;
     if (t->pending_seek_percent < 0) ffa_store(&t->seek_pending, 0);
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     if (fraction_ignored)   // logged outside seek_mutex: ff_log() takes msg_mutex
         ff_log(AU_LOG_INFO, "%s: the duration is not known, a seek to a fraction of it is ignored", t->filename);
     if (seek_req && t->live) {
@@ -723,17 +723,17 @@ static void process_seek_request(TrackState *t) {
     // before any packet of the new serial can be read (this thread reads them).
     packet_queue_flush(&t->audio_queue);
     CHAOS("seek: queue flushed, target not handed over");
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     t->seek_done_serial = target != AV_NOPTS_VALUE ? packet_queue_serial(&t->audio_queue) : -1;
     t->seek_done_sample = target;
     t->seek_done_base = base;
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     if (!t->network) t->range_end_hit = false; // worker state (for streams this runs on the reader thread)
     wake_producer(t); // it may be waiting for room with audio from before the seek
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     free_stream_meta(t->stream_meta);
     t->stream_meta = NULL;
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     t->read_clock = 0;   // the mixer starts its play_clock again with the new serial
     t->icy_next_check = 0;
     t->last_pkt_ts = AV_NOPTS_VALUE;
@@ -901,19 +901,19 @@ static int net_reader(void *arg) {
 
 void track_set_failure(TrackState *t, const int code, const char *text) {
     CHAOS("track_set_failure");
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     if (!t->fail_code) {
         t->fail_code = code;
         snprintf(t->fail_text, sizeof(t->fail_text), "%s", text ? text : "");
     }
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
 }
 
 int track_failure(TrackState *t, char *text, const size_t size) {
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     const int code = t->fail_code;
     snprintf(text, size, "%s", t->fail_text);
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     return code;
 }
 
@@ -1043,9 +1043,9 @@ static int open_track(TrackState *t) {
     }
     ic->event_flags &= ~AVFMT_EVENT_FLAG_METADATA_UPDATED;
     ic->streams[st_index]->event_flags &= ~AVSTREAM_EVENT_FLAG_METADATA_UPDATED;
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     t->info = info;
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     ff_publish_info(t->ap, t->handle, info);   // before MSG_TRACK_OPENED: AU_EVENT_TRACK_OPENED promises it
     CHAOS("info published, gain not set");
     wait_for_measurement(t, info);
@@ -1077,8 +1077,8 @@ static int track_thread(void *arg) {
     if (t->network) {
         char name[32];
         snprintf(name, sizeof(name), "ffa_read_%d", t->handle);
-        if (!(t->reader_tid = SDL_CreateThread(net_reader, name, t))) {
-            note_failure(t, AU_ERR_SDL, AU_LOG_FATAL, "SDL_CreateThread(): %s", SDL_GetError());
+        if (!(t->reader_tid = ffa_thread_create(net_reader, name, t))) {
+            note_failure(t, AU_ERR_SDL, AU_LOG_FATAL, "Could not start a network thread: %s", strerror(errno));
             fail_track(t);
             goto end;
         }
@@ -1091,7 +1091,7 @@ end:
         ffa_store(&t->abort_request, 1);
         packet_queue_abort(&t->audio_queue);
         wake_read_side(t);
-        SDL_WaitThread(t->reader_tid, NULL);
+        ffa_thread_join(t->reader_tid);
         t->reader_tid = NULL;
     }
     if (t->audio_stream >= 0) {
@@ -1122,7 +1122,7 @@ end:
 // large block glibc raises its trim thresholds for (see "Memory use" in the readme)
 static float *ring_storage_take(AudioPlayer *ap, const size_t floats, size_t *got) {
     CHAOS("ring_storage_take");
-    SDL_LockMutex(ap->ring_pool_mutex);
+    ffa_mutex_lock(ap->ring_pool_mutex);
     int best = -1;
     for (int i = 0; i < ap->n_ring_pool; i++)
         if (ap->ring_pool_floats[i] >= floats && (best < 0 || ap->ring_pool_floats[i] < ap->ring_pool_floats[best]))
@@ -1135,14 +1135,14 @@ static float *ring_storage_take(AudioPlayer *ap, const size_t floats, size_t *go
         ap->ring_pool[best] = ap->ring_pool[ap->n_ring_pool];
         ap->ring_pool_floats[best] = ap->ring_pool_floats[ap->n_ring_pool];
     }
-    SDL_UnlockMutex(ap->ring_pool_mutex);
+    ffa_mutex_unlock(ap->ring_pool_mutex);
     if (!buf && (buf = av_malloc(floats * sizeof(float)))) *got = floats;
     return buf;
 }
 
 void ring_storage_give(AudioPlayer *ap, float *buf, const size_t floats) {
     CHAOS("ring_storage_give");
-    SDL_LockMutex(ap->ring_pool_mutex);
+    ffa_mutex_lock(ap->ring_pool_mutex);
     const int n = (int)(sizeof(ap->ring_pool) / sizeof(ap->ring_pool[0]));
     if (ap->n_ring_pool < n) {
         ap->ring_pool[ap->n_ring_pool] = buf;
@@ -1150,7 +1150,7 @@ void ring_storage_give(AudioPlayer *ap, float *buf, const size_t floats) {
         ap->n_ring_pool++;
         buf = NULL;
     }
-    SDL_UnlockMutex(ap->ring_pool_mutex);
+    ffa_mutex_unlock(ap->ring_pool_mutex);
     av_free(buf);
 }
 
@@ -1161,9 +1161,9 @@ void ring_storage_free_all(AudioPlayer *ap) {
 
 static void wake_producer(TrackState *t) {
     CHAOS("wake_producer");
-    SDL_LockMutex(t->ring_mutex);
-    SDL_CondSignal(t->ring_cond);
-    SDL_UnlockMutex(t->ring_mutex);
+    ffa_mutex_lock(t->ring_mutex);
+    ffa_cond_signal(t->ring_cond);
+    ffa_mutex_unlock(t->ring_mutex);
 }
 
 // Storage for DECODED_BUFFER_SECONDS of the output format plus a chunk. Another device that needs more (more channels,
@@ -1178,10 +1178,10 @@ static int ensure_ring(TrackState *t) {
     if (r->base && r->stride == channels && ring_capacity(r) >= frames) return 0;
     while (ring_pending(r)) { // stale for the new format: the mixer drops it within a period
         if (packet_queue_aborted(&t->audio_queue)) return AVERROR_EXIT;
-        SDL_LockMutex(t->ring_mutex);
+        ffa_mutex_lock(t->ring_mutex);
         if (!packet_queue_aborted(&t->audio_queue))
-            SDL_CondWaitTimeout(t->ring_cond, t->ring_mutex, 10);
-        SDL_UnlockMutex(t->ring_mutex);
+            ffa_cond_wait_ms(t->ring_cond, t->ring_mutex, 10);
+        ffa_mutex_unlock(t->ring_mutex);
     }
     size_t got = 0;
     float *base = ring_storage_take(t->ap, (size_t)frames * (size_t)channels, &got);
@@ -1211,10 +1211,10 @@ static int ring_wait_room(TrackState *t, const int frames, const int serial) {
         // Audio from before a seek is dropped by the mixer within a period; a paused or queued track comes back to
         // check four times a second
         const int ms = stale ? 10 : (int)FFMIN(250, FFMAX(5, (int64_t)(used > low ? used - low : 0) * 1000 / rate));
-        SDL_LockMutex(t->ring_mutex);
+        ffa_mutex_lock(t->ring_mutex);
         if (!packet_queue_aborted(&t->audio_queue) && packet_queue_serial(&t->audio_queue) == serial)
-            SDL_CondWaitTimeout(t->ring_cond, t->ring_mutex, (Uint32)ms);
-        SDL_UnlockMutex(t->ring_mutex);
+            ffa_cond_wait_ms(t->ring_cond, t->ring_mutex, ms);
+        ffa_mutex_unlock(t->ring_mutex);
     }
 }
 
@@ -1329,12 +1329,12 @@ static int close_speed_graph(TrackState *t, AVFrame *spd, AVFrame *tmp, const in
 static int apply_speed(TrackState *t, AVFrame *spd, AVFrame *tmp, const int serial) {
     AudioPlayer *ap = t->ap;
     AVChannelLayout layout = {0};
-    SDL_LockMutex(ap->format_mutex);
+    ffa_mutex_lock(ap->format_mutex);
     const int32_t gen = ap->speed_gen;
     const double speed = ap->speed > 0 ? ap->speed : 1.0;
     const bool keep_pitch = ap->keep_pitch;
     int ret = gen != t->speed_gen_seen ? av_channel_layout_copy(&layout, &ap->audio_target.ch_layout) : 0;
-    SDL_UnlockMutex(ap->format_mutex);
+    ffa_mutex_unlock(ap->format_mutex);
     if (gen == t->speed_gen_seen || ret < 0) {
         av_channel_layout_uninit(&layout);
         return 0;
@@ -1397,10 +1397,10 @@ static int ensure_convert_graph(TrackState *t) {
         if (ret != AVERROR(EAGAIN)) {
             return ret >= 0 ? ensure_ring(t) : ret;
         }
-        SDL_LockMutex(ap->format_mutex);
+        ffa_mutex_lock(ap->format_mutex);
         if (!ap->output_ready && !packet_queue_aborted(&t->audio_queue))
-            SDL_CondWaitTimeout(ap->format_cond, ap->format_mutex, 100);
-        SDL_UnlockMutex(ap->format_mutex);
+            ffa_cond_wait_ms(ap->format_cond, ap->format_mutex, 100);
+        ffa_mutex_unlock(ap->format_mutex);
         if (packet_queue_aborted(&t->audio_queue))
             return AVERROR_EXIT;
     }
@@ -1414,15 +1414,15 @@ static int rebuild_user_graph(TrackState *t, const bool first) {
     char *track_filters = NULL, *global_filters = NULL;
     AVChannelLayout layout = {0};
 
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     if (t->filtergraph_str) track_filters = av_strdup(t->filtergraph_str);
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
 
-    SDL_LockMutex(ap->format_mutex);
+    ffa_mutex_lock(ap->format_mutex);
     if (ap->global_filters) global_filters = av_strdup(ap->global_filters);
     const int rate = ap->audio_target.freq;
     int ret = av_channel_layout_copy(&layout, &ap->audio_target.ch_layout);
-    SDL_UnlockMutex(ap->format_mutex);
+    ffa_mutex_unlock(ap->format_mutex);
 
     FilterChain fresh = {0};
     if (ret >= 0)
@@ -1447,10 +1447,10 @@ static int rebuild_user_graph(TrackState *t, const bool first) {
 
 static void run_filter_commands(TrackState *t) {
     CHAOS("run_filter_commands");
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     FilterCmd *list = t->filter_cmds;
     t->filter_cmds = NULL;
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
 
     while (list) {
         FilterCmd *c = list;
@@ -1486,19 +1486,19 @@ static void trim_begin(TrackState *t, const int serial) {
     tr->serial = serial;
     tr->next = AV_NOPTS_VALUE;
     tr->end_armed = true;
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     const bool sought = t->seek_done_serial == serial;
     tr->floor = sought ? t->seek_done_sample : (t->has_range ? t->range_start_sample : INT64_MIN);
     tr->base = sought ? t->seek_done_base : (t->has_range ? first_base : 0);
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     tr->seek_floor = sought;
     tr->active = t->has_range || sought;
 
     // Resampled to the device's rate? Then the margin and the grid both rates share (e.g. 147 samples of 44.1 kHz
     // are 160 of 48 kHz)
-    SDL_LockMutex(t->ap->format_mutex);
+    ffa_mutex_lock(t->ap->format_mutex);
     const int out = t->ap->output_ready ? t->ap->audio_target.freq : 0;
-    SDL_UnlockMutex(t->ap->format_mutex);
+    ffa_mutex_unlock(t->ap->format_mutex);
     const int in = t->range_rate;
     if (in > 0 && out > 0 && in != out) {
         tr->margin = llround(RESAMPLE_MARGIN_SECONDS * in);
@@ -1707,7 +1707,7 @@ end:
 StreamMeta *track_take_stream_meta(TrackState *t, const double position) {
     CHAOS("track_take_stream_meta");
     const AuMediaInfo *publish = NULL;
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     StreamMeta *m = t->stream_meta;
     if (m && m->position <= position + 0.05) {
         t->stream_meta = m->next;
@@ -1723,7 +1723,7 @@ StreamMeta *track_take_stream_meta(TrackState *t, const double position) {
     else {
         m = NULL;
     }
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     // Published outside seek_mutex (pub_mutex is taken alone); only the control thread calls this, so two
     // publications can not overtake each other
     if (publish) {

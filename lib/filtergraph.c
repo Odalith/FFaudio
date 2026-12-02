@@ -324,7 +324,7 @@ int configure_convert_graph(AudioPlayer *ap, TrackState *t) {
     int ret;
 
     // Snapshot the output format: the control thread may change it while the device is reconfigured
-    SDL_LockMutex(ap->format_mutex);
+    ffa_mutex_lock(ap->format_mutex);
     const int out_rate = ap->audio_target.freq;
     const int out_channels = ap->audio_target.ch_layout.nb_channels;
     const bool ready = ap->output_ready;
@@ -338,7 +338,7 @@ int configure_convert_graph(AudioPlayer *ap, TrackState *t) {
         ret = AVERROR(ENOMEM);
     if (ret >= 0 && ap->source_filters && !(source = av_strdup(ap->source_filters)))
         ret = AVERROR(ENOMEM);
-    SDL_UnlockMutex(ap->format_mutex);
+    ffa_mutex_unlock(ap->format_mutex);
     if (ret < 0 || !ready || out_rate <= 0) {
         av_free(custom);
         av_free(up_custom);

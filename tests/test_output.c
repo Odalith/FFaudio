@@ -787,9 +787,9 @@ static AuPlayOptions *range_config(const int i) {
 }
 
 static void queue_next_range(void) {
-    SDL_LockMutex(tc_mutex);
+    ffa_mutex_lock(tc_mutex);
     const int i = range_next < range_count ? range_next++ : -1;
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
     if (i < 0) return;
     au_queue(fx(range_file), range_config(i));
 }
@@ -803,21 +803,21 @@ static void start_capture_48k(const char *name) {
 static Capture play_ranges(const char *name, const char *file, const double *bounds, const int n) {
     start_capture_48k(name);
     REQUIRE(range_options = au_play_options_create());
-    SDL_LockMutex(tc_mutex);
+    ffa_mutex_lock(tc_mutex);
     range_file = file;
     range_bounds = bounds;
     range_count = n;
     range_next = 1;
     tc_on_prepare_next_hook = queue_next_range;
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
     // The object is on_event's from the moment au_play() posts the track: no event of it can come earlier
     au_play(fx(file), range_config(0));
     wait_until_idle(n, 10000);
-    SDL_LockMutex(tc_mutex);
+    ffa_mutex_lock(tc_mutex);
     tc_on_prepare_next_hook = NULL;
     au_play_options_free(range_options);
     range_options = NULL;
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
     return stop_capture();
 }
 
@@ -1180,7 +1180,7 @@ static void test_replaygain_levels(void) {
 // and its gain is not known yet, for as long as the test wants
 static char fifo_path[1100];
 static int feed_fifo(void *arg) {
-    SDL_Delay(300);
+    ffa_sleep_ms(300);
     FILE *in = fopen((const char *)arg, "rb");
     FILE *out = fopen(fifo_path, "wb");
     if (in && out) {
@@ -1242,10 +1242,10 @@ static void test_crossfade_into_slow_open(void) {
     au_set_crossfade(&xf);
     au_play(fx("long_6s.flac"), NULL);
     tc_sleep_ms(800);
-    SDL_Thread *writer = SDL_CreateThread(feed_fifo, "fifo", src);
+    FfThread *writer = ffa_thread_create(feed_fifo, "fifo", src);
     au_play(fifo_path, NULL);
     wait_until_idle(2, 8000);
-    SDL_WaitThread(writer, NULL);
+    ffa_thread_join(writer);
     remove(fifo_path);
     size_t silence;
     float jump;
@@ -1275,10 +1275,10 @@ static void test_replaygain_from_first_sample(void) {
     au_set_volume(1.0f);
     const AuReplayGainSettings cfg = { .mode = AU_REPLAYGAIN_TRACK };
     CHECK(au_set_replaygain(&cfg) == AU_OK);
-    SDL_Thread *writer = SDL_CreateThread(feed_fifo, "fifo", src);
+    FfThread *writer = ffa_thread_create(feed_fifo, "fifo", src);
     au_play(fifo_path, NULL);
     wait_until_idle(1, 6000);
-    SDL_WaitThread(writer, NULL);
+    ffa_thread_join(writer);
     Capture c = stop_capture();
     remove(fifo_path);
 

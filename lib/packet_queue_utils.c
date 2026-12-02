@@ -40,7 +40,7 @@ int packet_queue_put_private(PacketQueue *q, AVPacket *pkt)
     q->size += pkt1.pkt->size + sizeof(pkt1);
     q->duration += pkt1.pkt->duration;
     /* XXX: should duplicate packet data in DV case */
-    SDL_CondSignal(q->cond);
+    ffa_cond_signal(q->cond);
     return 0;
 }
 
@@ -57,9 +57,9 @@ int packet_queue_put(PacketQueue *q, AVPacket *pkt)
     }
     av_packet_move_ref(pkt1, pkt);
 
-    SDL_LockMutex(q->mutex);
+    ffa_mutex_lock(q->mutex);
     ret = packet_queue_put_private(q, pkt1);
-    SDL_UnlockMutex(q->mutex);
+    ffa_mutex_unlock(q->mutex);
 
     if (ret < 0)
         av_packet_free(&pkt1);
@@ -80,14 +80,14 @@ int packet_queue_init(PacketQueue *q)
     q->pkt_list = av_fifo_alloc2(1, sizeof(MyAVPacketList), AV_FIFO_FLAG_AUTO_GROW);
     if (!q->pkt_list)
         return AVERROR(ENOMEM);
-    q->mutex = SDL_CreateMutex();
+    q->mutex = ffa_mutex_create();
     if (!q->mutex) {
-        av_log(NULL, AV_LOG_FATAL, "SDL_CreateMutex(): %s\n", SDL_GetError());
+        av_log(NULL, AV_LOG_FATAL, "No memory for a packet queue lock\n");
         return AVERROR(ENOMEM);
     }
-    q->cond = SDL_CreateCond();
+    q->cond = ffa_cond_create();
     if (!q->cond) {
-        av_log(NULL, AV_LOG_FATAL, "SDL_CreateCond(): %s\n", SDL_GetError());
+        av_log(NULL, AV_LOG_FATAL, "No memory for a packet queue condition\n");
         return AVERROR(ENOMEM);
     }
     ffa_store(&q->abort_request, 1);
@@ -99,7 +99,7 @@ void packet_queue_flush(PacketQueue *q)
     CHAOS("packet_queue_flush");
     MyAVPacketList pkt1;
 
-    SDL_LockMutex(q->mutex);
+    ffa_mutex_lock(q->mutex);
     if (q->pkt_list) {
         while (av_fifo_read(q->pkt_list, &pkt1, 1) >= 0)
             av_packet_free(&pkt1.pkt);
@@ -108,7 +108,7 @@ void packet_queue_flush(PacketQueue *q)
     q->size = 0;
     q->duration = 0;
     ffa_store(&q->serial, ffa_load(&q->serial) + 1);
-    SDL_UnlockMutex(q->mutex);
+    ffa_mutex_unlock(q->mutex);
 }
 
 void packet_queue_destroy(PacketQueue *q)
@@ -117,28 +117,28 @@ void packet_queue_destroy(PacketQueue *q)
 
     packet_queue_flush(q);
     av_fifo_freep2(&q->pkt_list);
-    SDL_DestroyMutex(q->mutex);
-    SDL_DestroyCond(q->cond);
+    ffa_mutex_destroy(q->mutex);
+    ffa_cond_destroy(q->cond);
 }
 
 void packet_queue_abort(PacketQueue *q)
 {
     CHAOS("packet_queue_abort");
-    SDL_LockMutex(q->mutex);
+    ffa_mutex_lock(q->mutex);
 
     ffa_store(&q->abort_request, 1);
 
-    SDL_CondSignal(q->cond);
+    ffa_cond_signal(q->cond);
 
-    SDL_UnlockMutex(q->mutex);
+    ffa_mutex_unlock(q->mutex);
 }
 
 void packet_queue_start(PacketQueue *q)
 {
-    SDL_LockMutex(q->mutex);
+    ffa_mutex_lock(q->mutex);
     ffa_store(&q->abort_request, 0);
     ffa_store(&q->serial, ffa_load(&q->serial) + 1);
-    SDL_UnlockMutex(q->mutex);
+    ffa_mutex_unlock(q->mutex);
 }
 
 /* return < 0 if aborted, 0 if no packet and > 0 if packet.  */
@@ -148,7 +148,7 @@ int packet_queue_get(PacketQueue *q, AVPacket *pkt, int block, int *serial)
     MyAVPacketList pkt1;
     int ret;
 
-    SDL_LockMutex(q->mutex);
+    ffa_mutex_lock(q->mutex);
 
     for (;;) {
         if (ffa_load(&q->abort_request)) {
@@ -170,9 +170,9 @@ int packet_queue_get(PacketQueue *q, AVPacket *pkt, int block, int *serial)
             ret = 0;
             break;
         } else {
-            SDL_CondWait(q->cond, q->mutex);
+            ffa_cond_wait(q->cond, q->mutex);
         }
     }
-    SDL_UnlockMutex(q->mutex);
+    ffa_mutex_unlock(q->mutex);
     return ret;
 }

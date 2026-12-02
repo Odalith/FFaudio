@@ -25,7 +25,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
-#include <SDL2/SDL.h>
+#include "threads.h"
 #include "libavutil/avstring.h"
 #include "libavutil/bprint.h"
 #include "libavutil/mem.h"
@@ -41,18 +41,18 @@
 #define DEFAULT_MAX_BUFFER_SECONDS 10.0
 #define DEFAULT_RECONNECT_ATTEMPTS 5
 
-static SDL_mutex *lock = NULL;
+static FfMutex *lock = NULL;
 static FfOnce lock_once = FF_ONCE_INIT;
 static AuNetworkSettings settings;      // guarded by lock; user_agent is owned (av_strdup)
 
 static void create_lock(void) {
-    lock = SDL_CreateMutex();
+    lock = ffa_mutex_create();
 }
 
 static bool locked(void) {
     ff_once(&lock_once, create_lock);
     if (!lock) return false;
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     return true;
 }
 
@@ -87,7 +87,7 @@ int au_set_network(const AuNetworkSettings *config) {
     if (config) settings = *config;
     else memset(&settings, 0, sizeof(settings));
     settings.user_agent = ua;
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
     return AU_OK;
 }
 
@@ -97,7 +97,7 @@ AuNetworkSettings network_config(char *ua, const size_t ua_size) {
     if (locked()) {
         c = settings;
         if (ua) snprintf(ua, ua_size, "%s", settings.user_agent ? settings.user_agent : "");
-        SDL_UnlockMutex(lock);
+        ffa_mutex_unlock(lock);
     }
     else if (ua) {
         ua[0] = '\0';

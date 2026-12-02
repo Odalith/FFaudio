@@ -51,7 +51,7 @@ extern "C" {
         AU_ERR_INVALID_ARGUMENT = -2,
         AU_ERR_ALREADY_INITIALIZED = -3,
         AU_ERR_NO_MEMORY = -4,
-        AU_ERR_SDL = -5,
+        AU_ERR_SDL = -5,               // SDL (the audio output) or a system call (threads, locks) failed
         AU_ERR_DEVICE = -6,
         AU_ERR_WRONG_THREAD = -7,
         AU_ERR_NOTHING_TO_DO = -8,
@@ -495,7 +495,7 @@ extern "C" {
     //   Linux/BSD: $XDG_DATA_HOME/ffaudio/replaygain.cache (default ~/.local/share/ffaudio/replaygain.cache)
     //   macOS:     ~/Library/Application Support/ffaudio/replaygain.cache
     //   Windows:   %LOCALAPPDATA%\ffaudio\replaygain.cache
-    //   others:    SDL_GetPrefPath("ffaudio", "ffaudio") + replaygain.cache (Android, iOS, ...)
+    //   others:    none (Android, iOS, ...): the cache stays in memory unless au_gain_cache_set_file() names a file
     // Each change is appended to the file right away (one small write), and the file is read on first use. Several
     // processes can share the file: writes take a lock (a ".lock" file next to it), so none are lost.
     // Works without au_init() and survives au_shutdown().

@@ -132,21 +132,6 @@ static void test_fade_without_frames_cuts(void) {
     au_shutdown();
 }
 
-// ffaudio watches SDL's event queue for device changes but takes nothing from it: the application's events stay
-static void test_sdl_events_left_alone(void) {
-    REQUIRE(tc_init_player(0) == 0);
-    const Uint32 type = SDL_RegisterEvents(1);
-    REQUIRE(type != (Uint32)-1);
-    SDL_Event ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.type = type;
-    REQUIRE(SDL_PushEvent(&ev) == 1);
-    au_play(fx("s44_stereo.flac"), NULL);
-    tc_sleep_ms(300);   // dozens of control thread iterations
-    CHECK(SDL_PeepEvents(&ev, 1, SDL_GETEVENT, type, type) == 1);
-    au_shutdown();
-}
-
 /* ---------- status ---------- */
 
 // au_get_status() has the settings as last set, before the control thread has applied them, and the defaults
@@ -177,7 +162,7 @@ static void test_status_reflects_settings(void) {
     int paused_reads = 0;
     for (int i = 0; i < 200; i++) {
         paused_reads += tc_status().paused;
-        SDL_Delay(1);
+        ffa_sleep_ms(1);
     }
     CHECK(paused_reads == 0);
     CHECK(TC_WAIT_FIELD(started, 1, 5000));
@@ -209,9 +194,9 @@ static int poll_start(void) {
 
 // Wait for an event of this type (and handle, when > 0), counting the other events seen meanwhile
 static bool poll_until(AU_EVENT type, int32_t handle, double seconds, AuEvent *out, int *others) {
-    const Uint32 deadline = SDL_GetTicks() + (Uint32)(seconds * 1000);
+    const uint32_t deadline = tc_ticks() + (uint32_t)(seconds * 1000);
     AuEvent e;
-    while ((Sint32)(deadline - SDL_GetTicks()) > 0) {
+    while ((int32_t)(deadline - tc_ticks()) > 0) {
         if (!au_wait_event(&e, 0.1)) continue;
         if (e.type == type && (handle <= 0 || e.handle == handle)) {
             if (out) *out = e;
@@ -248,9 +233,9 @@ static void test_poll_events(void) {
 
     // Nothing more: the wait gives up after its time
     while (au_poll_event(&e)) {}
-    const Uint32 t0 = SDL_GetTicks();
+    const uint32_t t0 = tc_ticks();
     CHECK(!au_wait_event(&e, 0.2));
-    CHECK(SDL_GetTicks() - t0 >= 150);
+    CHECK(tc_ticks() - t0 >= 150);
     au_shutdown();
     CHECK(!au_poll_event(&e));
 }
@@ -266,7 +251,7 @@ static void test_poll_overflow(void) {
     const int tracks = 5000;
     for (int i = 0; i < tracks; i++) au_play(fx("no_such_file.flac"), NULL);
     // Let the control thread get through them
-    for (int i = 0; i < 200; i++) SDL_Delay(100);
+    for (int i = 0; i < 200; i++) ffa_sleep_ms(100);
     AuEvent e;
     REQUIRE(au_poll_event(&e));
     CHECK(e.type == AU_EVENT_OVERFLOW && e.data.overflow.dropped >= tracks - 4096);
@@ -292,21 +277,21 @@ static void test_poll_overflow(void) {
 static int wait_forever(void *arg) {
     AuEvent e;
     while (au_wait_event(&e, -1)) {}
-    SDL_AtomicSet((SDL_atomic_t *)arg, 1);
+    ffa_store((FfAtomic *)arg, 1);
     return 0;
 }
 
 static void test_wait_ends_with_shutdown(void) {
     REQUIRE(poll_start() == AU_OK);
-    SDL_atomic_t done;
-    SDL_AtomicSet(&done, 0);
-    SDL_Thread *th = SDL_CreateThread(wait_forever, "tc_wait", &done);
+    FfAtomic done;
+    ffa_store(&done, 0);
+    FfThread *th = ffa_thread_create(wait_forever, "tc_wait", &done);
     REQUIRE(th);
-    SDL_Delay(300);
-    CHECK(SDL_AtomicGet(&done) == 0);
+    ffa_sleep_ms(300);
+    CHECK(ffa_load(&done) == 0);
     au_shutdown();
-    SDL_WaitThread(th, NULL);
-    CHECK(SDL_AtomicGet(&done) == 1);
+    ffa_thread_join(th);
+    CHECK(ffa_load(&done) == 1);
 }
 
 // The device opens when it is needed, with the settings made until then: one AU_EVENT_DEVICE, in the format asked for
@@ -352,13 +337,13 @@ static void test_device_opens_lazily(void) {
 // polling application can read why it failed, and the next au_init() works
 static void test_failed_init(void) {
     char driver[64];
-    snprintf(driver, sizeof(driver), "%s", SDL_getenv("SDL_AUDIODRIVER") ? SDL_getenv("SDL_AUDIODRIVER") : "dummy");
-    SDL_setenv("SDL_AUDIODRIVER", "no_such_driver", 1);
+    snprintf(driver, sizeof(driver), "%s", getenv("SDL_AUDIODRIVER") ? getenv("SDL_AUDIODRIVER") : "dummy");
+    tc_setenv("SDL_AUDIODRIVER", "no_such_driver");
     CHECK(poll_start() == AU_ERR_SDL);
     AuEvent e;
     CHECK(au_poll_event(&e) && e.type == AU_EVENT_LOG && e.data.log.level == AU_LOG_FATAL && e.data.log.message);
     printf("   failed: %s\n", e.data.log.message ? e.data.log.message : "(none)");
-    SDL_setenv("SDL_AUDIODRIVER", driver, 1);
+    tc_setenv("SDL_AUDIODRIVER", driver);
     REQUIRE(tc_init_player(0) == AU_OK);
     au_shutdown();
 }
@@ -373,7 +358,6 @@ int main(int argc, char **argv) {
     RUN_TEST(test_reinit);
     RUN_TEST(test_device_name_and_no_spurious_changes);
     RUN_TEST(test_fade_without_frames_cuts);
-    RUN_TEST(test_sdl_events_left_alone);
     RUN_TEST(test_status_reflects_settings);
     RUN_TEST(test_poll_events);
     RUN_TEST(test_poll_overflow);

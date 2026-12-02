@@ -2,6 +2,22 @@
 
 ## 4.3.0 (unreleased)
 
+### Changed
+- Threads, locks, semaphores and clocks are ffaudio's own (`lib/threads.h`: pthreads; Win32's SRW locks, condition
+  variables and semaphores on Windows) instead of SDL's. SDL is now used only for audio output. Nothing changes for
+  applications, except that SDL's thread hints (`SDL_HINT_THREAD_STACK_SIZE` and the like) no longer apply to
+  ffaudio's threads. Semaphores no longer take a lock to post on macOS, timeouts follow monotonic clocks, and threads
+  start with the same asynchronous signals blocked as SDL2's did.
+- The ReplayGain cache no longer falls back to SDL's per-application directory on platforms without a default
+  location (Android, iOS): it stays in memory there unless `au_gain_cache_set_file()` names a file.
+- `AU_ERR_SDL` also covers a failed system call for threads or locks ("SDL or system error").
+
+### Development
+- Tests no longer link SDL: they use ffaudio's thread layer (`tests/tc_platform.h`), checked by `tests/test_threads.c`.
+  The test that the application's SDL events stay in SDL's queue moved to `tests/test_sdl_events.c`.
+- Mutexes are not recursive any more (SDL's were): builds with checked locks (Debug, sanitizers, chaos) abort on a
+  relock, and `scripts/dev/lock_scan.py` reports a lock taken again through a call (exit status 1).
+
 ## 4.2.0 (2026-12-01)
 
 ### Added
