@@ -30,6 +30,11 @@
 - `FFAUDIO_SDL=OFF` builds ffaudio without SDL: the application output only.
 
 ### Fixed
+- A filter command to an EQ band whose frequency is above half the output's sample rate (a 16 kHz band at 32 kHz or
+  less; FFmpeg passes such a band through untouched) crashed the process: FFmpeg's biquad filters then use state they
+  never allocated (in every FFmpeg version so far, ffmpeg's own asendcmd included). ffaudio no longer sends such a
+  command and logs why; a command that moves the band into range is still sent. Found by the 2 h soak of
+  `au_render_offline()` at 22.05 kHz; in every version with `au_send_filter_command()`.
 - A network stream stopped (or replaced) right after it opened could leave its decoder waiting forever, and
   `au_shutdown()` then never returned: stopping during the open was undone when the decoder started (found under
   ThreadSanitizer; there for every version since network streams).

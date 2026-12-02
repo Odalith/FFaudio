@@ -1468,6 +1468,54 @@ static int rebuild_user_graph(TrackState *t, const bool first) {
     return first ? ret : 0;
 }
 
+// FFmpeg's biquad filters (af_biquads.c, up to 9.0 and its master in 2026-12): one configured with a frequency outside
+// (0, sample rate / 2] is bypassed without its state being allocated, and a command that leaves the frequency there
+// clears the bypass and fails, so the next frame dereferences the missing state and crashes the process. Such a band
+// arises when the output rate is low (a 16 kHz EQ band at 32 kHz or less). A command that brings the frequency into
+// range is safe (the state is allocated then); the others would fail anyway.
+static bool biquad_command_would_crash(const AVFilterContext *f, const char *cmd, const char *arg) {
+    static const char *const biquads[] = { "equalizer", "bass", "lowshelf", "treble", "highshelf", "tiltshelf",
+                                           "bandpass", "bandreject", "allpass", "highpass", "lowpass" };
+    bool biquad = false;
+    for (size_t i = 0; i < FF_ARRAY_ELEMS(biquads) && !biquad; i++) biquad = !strcmp(f->filter->name, biquads[i]);
+    if (!biquad || f->nb_inputs < 1 || !f->inputs[0] || f->inputs[0]->sample_rate <= 0) return false;
+    double freq;
+    if (av_opt_get_double(f->priv, "f", 0, &freq) < 0) return false;
+    if (!strcmp(cmd, "f") || !strcmp(cmd, "frequency")) {
+        const char *end;
+        double v;
+        if (!arg || !ff_parse_number(arg, &end, &v, false) || *end) return false;   // FFmpeg rejects it before
+        freq = v;
+    }
+    return !(freq > 0 && freq <= f->inputs[0]->sample_rate / 2.0);
+}
+
+// avfilter_graph_send_command() (flags 0), skipping the filters a command would crash (above)
+// (returns AVERROR(EPERM), logged here, when a filter was skipped)
+static int send_filter_command(AVFilterGraph *g, const char *target, const char *cmd, const char *arg, char *res,
+                               const int res_len) {
+    int r = AVERROR(ENOSYS);
+    if (res_len > 0) res[0] = '\0';
+    for (unsigned i = 0; i < g->nb_filters; i++) {
+        AVFilterContext *f = g->filters[i];
+        if (strcmp(target, "all") && !(f->name && !strcmp(target, f->name)) && strcmp(target, f->filter->name))
+            continue;
+        if (biquad_command_would_crash(f, cmd, arg)) {
+            ff_log(AU_LOG_WARNING, "Filter command '%s %s %s' not sent: %s's frequency is outside 0..%d Hz "
+                         "(half the sample rate), where FFmpeg bypasses the filter and a command crashes it", target,
+                         cmd, arg ? arg : "", f->name ? f->name : f->filter->name, f->inputs[0]->sample_rate / 2);
+            r = AVERROR(EPERM);
+            continue;
+        }
+        const int ret = avfilter_process_command(f, cmd, arg, res, res_len, 0);
+        if (ret != AVERROR(ENOSYS)) {
+            r = ret;
+            if (ret < 0) return ret;
+        }
+    }
+    return r;
+}
+
 static void run_filter_commands(TrackState *t) {
     CHAOS("run_filter_commands");
     ffa_mutex_lock(t->seek_mutex);
@@ -1480,9 +1528,8 @@ static void run_filter_commands(TrackState *t) {
         list = c->next;
         if (t->user.graph) {
             char response[256] = "";
-            const int ret = avfilter_graph_send_command(t->user.graph, c->target, c->cmd, c->arg,
-                                                        response, sizeof(response), 0);
-            if (ret < 0)
+            const int ret = send_filter_command(t->user.graph, c->target, c->cmd, c->arg, response, sizeof(response));
+            if (ret < 0 && ret != AVERROR(EPERM))
                 ff_log(AU_LOG_WARNING, "Filter command '%s %s %s' failed: %s", c->target, c->cmd,
                        c->arg ? c->arg : "", av_err2str(ret));
         }

@@ -320,6 +320,32 @@ static void test_realtime_never_waits(void) {
     ts_stop(&srv);
 }
 
+/* ---------- FFmpeg's biquads above Nyquist ---------- */
+
+// An EQ band above half the output rate (FFmpeg bypasses it) and a live command to it: FFmpeg's biquads then
+// dereference state they never allocated and crash the process (found by the offline soak at 22.05 kHz). ffaudio does
+// not send such a command; one that brings the band into range is sent and works.
+static void test_command_to_band_above_nyquist(void) {
+    REQUIRE(init_app(tc_event_cb) == AU_OK);
+    CHECK(au_set_filters("equalizer@hi=f=15000:t=q:w=1:g=6") == AU_OK);
+    au_play(fx("long_6s.flac"), NULL);
+    enum { LOW_RATE = 22050, N = 1024 };
+    float buf[N * CH];
+    CHECK(au_render_offline(buf, N, CH, LOW_RATE) == N);
+    CHECK(au_send_filter_command(0, "equalizer@hi", "g", "3") == AU_OK);    // queued: the track skips it, with a warning
+    int got = 0;
+    for (int i = 0; i < 20; i++) got += au_render_offline(buf, N, CH, LOW_RATE);
+    CHECK(got == 20 * N);
+    CHECK(au_send_filter_command(0, "equalizer@hi", "f", "5000") == AU_OK); // into range: sent, the band works again
+    got = 0;
+    for (int i = 0; i < 20; i++) got += au_render_offline(buf, N, CH, LOW_RATE);
+    CHECK(got == 20 * N);
+    float peak = 0;
+    for (int i = 0; i < N * CH; i++) peak = fmaxf(peak, fabsf(buf[i]));
+    CHECK(peak > 0.01f && isfinite(peak));
+    au_shutdown();
+}
+
 int main(int argc, char **argv) {
     tc_setup(argc, argv);
     RUN_TEST(test_hints);
@@ -330,6 +356,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_offline_prepare_next);
     RUN_TEST(test_offline_seek_and_position);
     RUN_TEST(test_realtime_never_waits);
+    RUN_TEST(test_command_to_band_above_nyquist);
     au_set_hint(AU_HINT_OUTPUT, NULL);
     return tc_finish("test_render");
 }

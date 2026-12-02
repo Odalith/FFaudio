@@ -487,6 +487,9 @@ extern "C" {
     // Send a runtime command to a filter, see avfilter_graph_send_command() and each filter's
     // "Commands" section, e.g. ("volume", "volume", "0.5") or ("equalizer@eq_3", "g", "-6").
     // `target` is a filter name or instance name ("all" for every filter). handle 0 = every live track.
+    // An EQ filter (equalizer, bass, treble, ...shelf, ...pass) whose frequency is above half the output's sample rate
+    // passes the audio through untouched; a command that leaves it there is not sent (it crashes FFmpeg's filter) and
+    // a warning is logged; one that moves the frequency into range is sent. Since 4.3.
     FFAUDIO_API int au_send_filter_command(int32_t handle, const char *target, const char *command, const char *arg);
 
     // Check a filter string against the current output format (or 48 kHz stereo before a device is open)
