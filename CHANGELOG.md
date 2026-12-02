@@ -1,5 +1,7 @@
 # Changelog
 
+## 4.3.0 (unreleased)
+
 ## 4.2.0 (2026-12-01)
 
 ### Added
