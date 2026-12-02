@@ -57,7 +57,7 @@ static void test_random_ops(void) {
 
 /* ---------- 2. Playlist driven entirely from callbacks (the Segfault scenario) ---------- */
 
-static SDL_atomic_t playlist_pos;
+static FfAtomic playlist_pos;
 static int playlist_len = 0;
 
 static const char *playlist_file(int i) {
@@ -71,36 +71,36 @@ static void playlist_on_eof(bool skip, bool error, int32_t handle) {
     if (skip) return;
     if (error) {
         /* What the old manual test did: start the next file right from the EOF callback */
-        const int i = SDL_AtomicAdd(&playlist_pos, 1);
+        const int i = ffa_fetch_add(&playlist_pos, 1);
         if (i < playlist_len) au_play(playlist_file(i), NULL);
     }
 }
 
 static void playlist_on_prepare_next(void) {
-    const int i = SDL_AtomicAdd(&playlist_pos, 1);
+    const int i = ffa_fetch_add(&playlist_pos, 1);
     if (i < playlist_len) au_queue(playlist_file(i), NULL);
 }
 
 static void test_callback_driven_playlist(void) {
     playlist_len = 24;
-    SDL_AtomicSet(&playlist_pos, 1);
-    SDL_LockMutex(tc_mutex);
+    ffa_store(&playlist_pos, 1);
+    ffa_mutex_lock(tc_mutex);
     tc_on_eof_hook = playlist_on_eof;
     tc_on_prepare_next_hook = playlist_on_prepare_next;
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
 
     au_play(playlist_file(0), NULL);
 
     /* Each good track is ~1 s (one is 6 s); generous timeout, the point is no crash / no hang */
-    const uint32_t deadline = SDL_GetTicks() + 60000;
-    while (SDL_AtomicGet(&playlist_pos) < playlist_len && SDL_GetTicks() < deadline)
+    const uint32_t deadline = tc_ticks() + 60000;
+    while (ffa_load(&playlist_pos) < playlist_len && tc_ticks() < deadline)
         tc_sleep_ms(50);
-    CHECK(SDL_AtomicGet(&playlist_pos) >= playlist_len);
+    CHECK(ffa_load(&playlist_pos) >= playlist_len);
 
-    SDL_LockMutex(tc_mutex);
+    ffa_mutex_lock(tc_mutex);
     tc_on_eof_hook = NULL;
     tc_on_prepare_next_hook = NULL;
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
     au_stop();
     tc_sleep_ms(200);
 }
@@ -123,14 +123,14 @@ static void test_rapid_replace(void) {
 // (In 2.x they ran inline, and more than 32 notifications added during a dispatch used to free through a pointer into
 // the old list; ASan saw it.)
 static char *named_device;
-static SDL_atomic_t own_handle, hook_ran;   // only this test's track: a previous test's track may end late
+static FfAtomic own_handle, hook_ran;   // only this test's track: a previous test's track may end late
 
 static void change_device_many(bool skip, bool error, int32_t handle) {
     (void)skip; (void)error;
-    if (handle != SDL_AtomicGet(&own_handle)) return;
+    if (handle != ffa_load(&own_handle)) return;
     for (int i = 0; i < 40; i++)
         CHECK(au_set_device(i % 2 ? NULL : named_device) == AU_OK);
-    SDL_AtomicSet(&hook_ran, 1);
+    ffa_store(&hook_ran, 1);
 }
 
 static void test_callback_changes_device_often(void) {
@@ -141,31 +141,31 @@ static void test_callback_changes_device_often(void) {
         return;
     }
     named_device = devs[0];
-    SDL_AtomicSet(&own_handle, -1);
-    SDL_AtomicSet(&hook_ran, 0);
-    SDL_LockMutex(tc_mutex);
+    ffa_store(&own_handle, -1);
+    ffa_store(&hook_ran, 0);
+    ffa_mutex_lock(tc_mutex);
     tc_on_eof_hook = change_device_many;
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
     const int before = tc_snapshot().device;
-    const Uint32 t0 = SDL_GetTicks();
-    SDL_AtomicSet(&own_handle, au_play(fx("s44_stereo.flac"), NULL));   // plays for a second: set in time
-    while (!SDL_AtomicGet(&hook_ran) && SDL_GetTicks() - t0 < 5000) SDL_Delay(10);
-    CHECK(SDL_AtomicGet(&hook_ran));
-    SDL_LockMutex(tc_mutex);
+    const uint32_t t0 = tc_ticks();
+    ffa_store(&own_handle, au_play(fx("s44_stereo.flac"), NULL));   // plays for a second: set in time
+    while (!ffa_load(&hook_ran) && tc_ticks() - t0 < 5000) ffa_sleep_ms(10);
+    CHECK(ffa_load(&hook_ran));
+    ffa_mutex_lock(tc_mutex);
     tc_on_eof_hook = NULL;
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
     // The changes are done in order: wait for the first report, then until they stop coming (a reopen takes ~100 ms,
     // more under the sanitizers)
     CHECK(TC_WAIT_FIELD(device, before + 1, 10000));
     int seen = -1;
-    for (int quiet = 0; quiet < 10 && SDL_GetTicks() - t0 < 30000; ) {
+    for (int quiet = 0; quiet < 10 && tc_ticks() - t0 < 30000; ) {
         const int now = tc_snapshot().device;
         quiet = now == seen ? quiet + 1 : 0;
         seen = now;
-        SDL_Delay(100);
+        ffa_sleep_ms(100);
     }
     const int reported = seen - before;
-    printf("   %d device changes reported in %u ms\n", reported, SDL_GetTicks() - t0);
+    printf("   %d device changes reported in %u ms\n", reported, tc_ticks() - t0);
     CHECK(reported >= 1 && reported <= 40);
     CHECK(tc_snapshot().device_failed == 0);
     // Still plays

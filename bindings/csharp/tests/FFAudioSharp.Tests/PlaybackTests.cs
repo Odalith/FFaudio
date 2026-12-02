@@ -2,6 +2,47 @@ using System.Collections.Concurrent;
 
 namespace FFAudioSharp.Tests;
 
+/// <summary>The application output: no device, the test takes the audio itself.</summary>
+public class ApplicationOutputTests : IDisposable
+{
+    public ApplicationOutputTests()
+    {
+        GainCache.SetFile("");
+        FFAudio.SetHint(FFAudio.HintOutput, "application");
+        FFAudio.Init("FFAudioSharp tests");
+    }
+
+    public void Dispose()
+    {
+        try { FFAudio.Shutdown(); }
+        catch (FFAudioException) { }
+        FFAudio.SetHint(FFAudio.HintOutput, null);
+    }
+
+    [SkippableFact]
+    public void A_file_renders_offline_to_its_end()
+    {
+        var path = Fixtures.Path("join_a.flac");   // 1 s at 48 kHz
+        Assert.Equal(ResultCode.Unsupported, Assert.Throws<FFAudioException>(() => FFAudio.SetDevice(null)).Code);
+        Assert.Throws<FFAudioException>(() => FFAudio.SetHint(FFAudio.HintOutput, "device"));   // a player runs
+        FFAudio.Play(path);
+        var buf = new float[4096 * 2];
+        int total = 0, got;
+        var loud = 0f;
+        do
+        {
+            got = FFAudio.RenderOffline(buf, 2, 48000);
+            total += got;
+            for (var i = 0; i < got * 2; i++) loud = Math.Max(loud, Math.Abs(buf[i]));
+        } while (got == 4096);
+        Assert.InRange(total, 47998, 48002);
+        Assert.True(loud > 0.01f);
+        Assert.Equal(0, FFAudio.RenderOffline(buf, 2, 48000));
+        Assert.Equal(480, FFAudio.Render(new float[480 * 2], 2, 48000));
+        FFAudio.SetRenderLatency(0.05);
+    }
+}
+
 /// <summary>The player, with SDL's dummy audio driver (SDL_AUDIODRIVER=dummy).</summary>
 public class PlaybackTests : PlayerTest
 {

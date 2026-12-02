@@ -1,9 +1,9 @@
 #!/bin/bash
 # Check the code that runs on the audio callback (between RT-BEGIN and RT-END markers in lib/) against the real-time
 # rules of docs/threading.md: no locks to wait on, no allocation, no logging, no FFmpeg, no application callbacks.
-# SDL_TryLockMutex, SDL_UnlockMutex and SDL_SemPost are allowed (they never block). Exit status 1 on a finding.
+# ffa_mutex_trylock, ffa_mutex_unlock and ffa_sem_post are allowed (they never block). Exit status 1 on a finding.
 src=$(cd "$(dirname "$0")/../.." && pwd)
-banned='SDL_LockMutex|SDL_CondWait|SDL_SemWait|SDL_Delay|SDL_CreateThread|SDL_WaitThread|SDL_LockAudioDevice'
+banned='ffa_mutex_lock|ffa_cond_wait|ffa_sem_wait|ffa_sleep_ms|ffa_thread_create|ffa_thread_join|SDL_LockAudioDevice|SDL_LockAudioStream|lock_mixer'
 banned+='|av_malloc|av_mallocz|av_calloc|av_realloc|av_free|av_freep|av_strdup|av_asprintf'
 banned+='|[^_a-z]malloc[(]|[^_a-z]calloc[(]|[^_a-z]realloc[(]|[^_a-z]free[(]|strdup[(]'
 banned+='|ff_log|av_log|printf[(]|fprintf[(]|puts[(]'

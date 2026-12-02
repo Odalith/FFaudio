@@ -29,6 +29,7 @@ The names follow the C API without the au_ prefix (ffaudio.h is the reference fo
 - Strings are str in and out (UTF-8).
 """
 
+import array
 import ctypes
 import enum
 import math
@@ -504,6 +505,20 @@ class Picture:
 
 
 #+-----------------------------------------------------+
+#| Hints                                               |
+#+-----------------------------------------------------+
+
+HINT_OUTPUT = "FFAUDIO_OUTPUT"   # "device" (default) or "application" (render() / render_offline() take the audio)
+
+
+def set_hint(name: str, value: Optional[str]) -> None:
+    """An option fixed for a player's lifetime, set before init() and kept for later players; None = its default.
+    set_hint(HINT_OUTPUT, "application"): no device, the application takes the mix with render() or
+    render_offline()."""
+    _check(_lib.au_set_hint(_enc(name), _enc(value)))
+
+
+#+-----------------------------------------------------+
 #| Lifetime, device, playback                          |
 #+-----------------------------------------------------+
 
@@ -543,6 +558,56 @@ def device_name() -> str:
     buf = ctypes.create_string_buffer(512)
     _check(_lib.au_get_device_name(buf, len(buf)))
     return _dec(buf.value)
+
+
+#+-----------------------------------------------------+
+#| Application output (HINT_OUTPUT "application")      |
+#+-----------------------------------------------------+
+
+def _float_view(buffer, channels: int):
+    """A writable buffer of float32 samples (array('f'), a NumPy float32 array, bytearray, ...) as ctypes floats,
+    with its whole frames"""
+    mv = memoryview(buffer)
+    if mv.readonly:
+        raise ValueError("the buffer must be writable")
+    floats = mv.nbytes // 4
+    arr = (ctypes.c_float * floats).from_buffer(buffer) if floats else None
+    return arr, floats // channels
+
+
+def render_into(buffer, channels: int = 2, sample_rate: int = 48000) -> int:
+    """Real time, for an audio callback: fill `buffer` (interleaved float32, its whole frames) with the mix in that
+    format and return the frames written (silence while nothing plays). Never waits for decoding."""
+    arr, frames = _float_view(buffer, channels)
+    return _check(_lib.au_render(arr, frames, channels, sample_rate)) if frames else 0
+
+
+def render(frames: int, channels: int = 2, sample_rate: int = 48000) -> array.array:
+    """render_into() a new array('f') of `frames` frames"""
+    out = array.array("f", bytes(4 * frames * channels))
+    render_into(out, channels, sample_rate)
+    return out
+
+
+def render_offline_into(buffer, channels: int = 2, sample_rate: int = 48000) -> int:
+    """As fast as decoding goes (exports): waits for earlier commands and decoded audio, so the output is the same
+    every run. Returns the frames that hold audio: all of them, fewer at the end of the last track, 0 when nothing
+    plays. Handle events between calls."""
+    arr, frames = _float_view(buffer, channels)
+    return _check(_lib.au_render_offline(arr, frames, channels, sample_rate)) if frames else 0
+
+
+def render_offline(frames: int, channels: int = 2, sample_rate: int = 48000) -> array.array:
+    """render_offline_into() a new array('f'), cut to the frames that hold audio (empty when nothing plays)"""
+    out = array.array("f", bytes(4 * frames * channels))
+    got = render_offline_into(out, channels, sample_rate)
+    del out[got * channels:]
+    return out
+
+
+def set_render_latency(seconds: float) -> None:
+    """How long rendered audio takes to be heard (0..10 s): positions and meters follow what is heard."""
+    _check(_lib.au_set_render_latency(seconds))
 
 
 def _track_call(fn, path: str, options: Optional[PlayOptions]) -> int:
@@ -1692,6 +1757,49 @@ def waveform(path: str, points: int = 800, options: Optional[DecodeOptions] = No
         _lib.au_waveform_release(p)
 
 
-__all__ = [n for n in dir() if not n.startswith("_") and n not in ("ctypes", "enum", "math", "threading", "dataclass",
+ACOUSTID_SECONDS = 120.0   # what AcoustID fingerprints (fpcalc's default): the first two minutes
+
+
+class Fingerprint:
+    """An audio fingerprint (Chromaprint, AcoustID's) from fingerprint(). text and duration are what AcoustID's
+    lookup takes (https://api.acoustid.org/v2/lookup?client=<key>&meta=recordings&duration=<round(duration)>
+    &fingerprint=<text>); compare() finds the same recording in two files locally."""
+
+    def __init__(self, p):
+        self._p = p
+        f = p.contents
+        self.text = _dec(f.text)
+        self.duration = f.duration          # seconds in the file (or range); -1 unknown
+        self.seconds = f.seconds            # seconds the fingerprint covers
+        self.algorithm = f.algorithm
+        self.raw = tuple(f.raw[:f.count])   # one 32-bit value per ~0.124 s
+
+    def compare(self, other: "Fingerprint", max_offset: float = 10.0) -> tuple:
+        """(score, offset): the share of matching bits (0..1, about 0.5 unrelated, 0.9+ the same recording) where
+        other matches best, shifted up to max_offset seconds; offset > 0 when the audio comes later in other."""
+        score, offset = ctypes.c_double(0), ctypes.c_double(0)
+        _check(_lib.au_fingerprint_compare(self._p, other._p, max_offset, ctypes.byref(score), ctypes.byref(offset)))
+        return score.value, offset.value
+
+    def __del__(self):
+        p, self._p = getattr(self, "_p", None), None
+        if p and _lib is not None:
+            _lib.au_fingerprint_release(p)
+
+
+def fingerprint(path: str, options: Optional[DecodeOptions] = None, max_seconds: float = ACOUSTID_SECONDS,
+                progress: Optional[Callable[[float], bool]] = None) -> Fingerprint:
+    """The fingerprint of the first max_seconds of a file or URL (0 = all of it). progress(fraction) -> False
+    cancels. Raises Error (ERR_UNSUPPORTED without Chromaprint, ERR_FILE when the audio is too short)."""
+    err = ctypes.c_int(0)
+    cb = _n.AuFingerprintProgressFn(lambda f, _u: bool(progress(f))) if progress else _n.AuFingerprintProgressFn()
+    p = _with_decode_options(options, lambda o: _lib.au_fingerprint_analyze(_enc(path), o, max_seconds, cb, None,
+                                                                             ctypes.byref(err)))
+    if not p:
+        raise Error(err.value or Result.ERR_FILE, path)
+    return Fingerprint(p)
+
+
+__all__ = [n for n in dir() if not n.startswith("_") and n not in ("array", "ctypes", "enum", "math", "threading", "dataclass",
                                                                   "field", "Callable", "Iterable", "Optional",
                                                                   "Sequence")]

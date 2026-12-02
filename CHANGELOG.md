@@ -1,5 +1,76 @@
 # Changelog
 
+## 4.3.0 (unreleased)
+
+### Added
+- The application output: `au_set_hint(AU_HINT_OUTPUT, "application")` before `au_init()`, and the application takes
+  the mix itself instead of an audio device, with everything the player does in it (gapless, crossfades, ReplayGain,
+  filters, volume, meters). `au_render()` is for the application's own audio callback: it never waits for decoding or
+  I/O and never allocates (what is not decoded yet is silence). `au_render_offline()` renders as fast as decoding goes
+  for exports: it waits for earlier commands (and the callbacks' replies, such as an `au_queue()` on PREPARE_NEXT) and
+  for decoded audio, so the same commands give the same output whatever the buffer sizes. The format comes with each
+  call; `au_set_render_latency()` makes positions and meters follow what is heard. Examples: `examples/render_wav.c`
+  and `bindings/python/examples/export_wav.py`; Python `set_hint()`, `render()`, `render_into()`, `render_offline()`,
+  `set_render_latency()`; C# `FFAudio.SetHint()`, `Render()`, `RenderOffline()`, `SetRenderLatency()`.
+- Hints (`au_set_hint()`): options fixed for a player's lifetime, set before `au_init()`, as SDL's are.
+- Audio fingerprints (`ffaudio_decoder.h`): `au_fingerprint_analyze()` makes Chromaprint's fingerprint of a file or
+  URL (the compressed text and duration AcoustID's lookup takes, and the raw hashes; the same as Chromaprint's own
+  fpcalc gives), on the decoder helper (ranges, headers); `au_fingerprint_compare()` finds the same recording in two
+  files locally (bit agreement at the best offset, for duplicates). Python `fingerprint()` / `Fingerprint.compare()`,
+  C# `Fingerprint.Analyze()` / `Compare()`. The release builds bundle Chromaprint 1.6.2 (LGPL 2.1+) on FFmpeg's FFT;
+  `FFAUDIO_CHROMAPRINT=AUTO|ON|OFF` for other builds (without it the functions return `AU_ERR_UNSUPPORTED`).
+- SDL3 output (`lib/output_sdl3.c`), the default when SDL3 is found (`FFAUDIO_SDL=AUTO|3|2|OFF`). The stream's input is
+  the device's own format, so ffaudio still dithers to integer formats itself. SDL3 moves the system default to new
+  hardware by itself; ffaudio reports the new device (`AU_EVENT_DEVICE`) and opens it again when its format differs, so
+  soxr resamples rather than SDL. `FFAUDIO_SDL_STATIC` links SDL3 in with its symbols hidden (a private SDL; an
+  application that links SDL2 could otherwise capture a shared SDL3's calls on Linux, as SDL3's symbols are versioned
+  and SDL2's are not). A build on a shared SDL3 checks this at `au_init()` and refuses with a message instead of
+  crashing. SDL's audio variables (`SDL_AUDIO_DRIVER`, the disk driver's file, ...) are read from the environment at
+  every `au_init()`, as with SDL2 (SDL3 keeps its own copy of the environment).
+- `FFAUDIO_SDL=OFF` builds ffaudio without SDL: the application output only.
+
+### Fixed
+- A filter command to an EQ band whose frequency is above half the output's sample rate (a 16 kHz band at 32 kHz or
+  less; FFmpeg passes such a band through untouched) crashed the process: FFmpeg's biquad filters then use state they
+  never allocated (in every FFmpeg version so far, ffmpeg's own asendcmd included). ffaudio no longer sends such a
+  command and logs why; a command that moves the band into range is still sent. Found by the 2 h soak of
+  `au_render_offline()` at 22.05 kHz; in every version with `au_send_filter_command()`.
+- A network stream stopped (or replaced) right after it opened could leave its decoder waiting forever, and
+  `au_shutdown()` then never returned: stopping during the open was undone when the decoder started (found under
+  ThreadSanitizer; there for every version since network streams).
+- A crossfade at a track's end could start one frame later depending on the device's buffer size (a time computed by
+  adding chunk lengths was rounded up): it now starts on the nearest frame however the audio is split.
+
+### Changed
+- The release archives, the NuGet package and the PyPI wheels link SDL 3.4.20 into libffaudio (audio and events
+  only, its symbols hidden) instead of shipping SDL2 (Windows, macOS) or needing the system's SDL2 (Linux): nothing
+  is needed from the system any more, and an application's own SDL (2 or 3) can not clash with ffaudio's. On Linux,
+  audio goes through PipeWire, PulseAudio, ALSA, JACK or sndio, whichever the system has (loaded at run time).
+- Threads, locks, semaphores and clocks are ffaudio's own (`lib/threads.h`: pthreads; Win32's SRW locks, condition
+  variables and semaphores on Windows) instead of SDL's. SDL is now used only for audio output. Nothing changes for
+  applications, except that SDL's thread hints (`SDL_HINT_THREAD_STACK_SIZE` and the like) no longer apply to
+  ffaudio's threads. Semaphores no longer take a lock to post on macOS, timeouts follow monotonic clocks, and threads
+  start with the same asynchronous signals blocked as SDL2's did.
+- The ReplayGain cache no longer falls back to SDL's per-application directory on platforms without a default
+  location (Android, iOS): it stays in memory there unless `au_gain_cache_set_file()` names a file.
+- `AU_ERR_SDL` also covers a failed system call for threads or locks ("SDL or system error").
+
+### Development
+- Tests no longer link SDL: they use ffaudio's thread layer (`tests/tc_platform.h`), checked by `tests/test_threads.c`.
+  The test that the application's SDL events stay in SDL's queue moved to `tests/test_sdl_events.c`.
+- The mixer (`lib/mixer.c`) is separate from the audio device: outputs are backends behind a small internal table
+  (`lib/output.h`; the SDL2 device is `lib/output_sdl2.c`), which the application output and SDL3 build on.
+- `scripts/build-sdl3.sh` builds the static SDL3 (audio and events only); CI's Linux legs link it (Ubuntu 24.04 has no
+  SDL3), an `sdl2` leg keeps SDL2 tested, macOS and Windows use Homebrew's and MSYS2's SDL3. Tests set SDL3's
+  `SDL_AUDIO_DRIVER` beside SDL2's `SDL_AUDIODRIVER`; `build_all.sh` has an `sdl2` tree, which `run_all.sh` runs on
+  the real SDL2.
+- The test suite runs on the application output with `FFAUDIO_TEST_BACKEND=application` (a test thread renders in
+  real time, and writes the disk driver's capture file); a build without SDL always does. `build_all.sh` has an `app`
+  tree. `golden_render --application` renders through `au_render_offline()` and must match the disk driver to within
+  1e-6 (the gain ramps' 64-frame blocks start with each chunk, which moves a crossfade's first values by a few 1e-7).
+- Mutexes are not recursive any more (SDL's were): builds with checked locks (Debug, sanitizers, chaos) abort on a
+  relock, and `scripts/dev/lock_scan.py` reports a lock taken again through a call (exit status 1).
+
 ## 4.2.0 (2026-12-01)
 
 ### Added

@@ -279,5 +279,12 @@ int main(void) {
     F(AuLyrics, text);
     F(AuLyrics, language);
     F(AuLyrics, source);
+    S(AuFingerprint);
+    F(AuFingerprint, text);
+    F(AuFingerprint, duration);
+    F(AuFingerprint, seconds);
+    F(AuFingerprint, algorithm);
+    F(AuFingerprint, count);
+    F(AuFingerprint, raw);
     return 0;
 }

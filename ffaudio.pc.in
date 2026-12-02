@@ -3,7 +3,7 @@ libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
 includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
 
 Name: ffaudio
-Description: Gapless and crossfading music playback library built on FFmpeg and SDL2
+Description: Gapless and crossfading music playback library built on FFmpeg and SDL
 URL: https://github.com/Odalith/ffAudio
 Version: @PROJECT_VERSION@
 Libs: -L${libdir} -lffaudio

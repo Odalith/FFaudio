@@ -30,6 +30,7 @@ internal static unsafe partial class Lib
     [LibraryImport(Name)] public static partial int au_play_options_set_replaygain(nint options, AuReplayGain* replaygain);
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_play_options_set_http_headers(nint options, string? headers);
 
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_set_hint(string name, string? value);
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_init(string? app_name, void* on_event, void* user_data);
     [LibraryImport(Name)] public static partial int au_open_device();
     [LibraryImport(Name)] public static partial int au_shutdown();
@@ -38,6 +39,9 @@ internal static unsafe partial class Lib
     [LibraryImport(Name)] public static partial byte** au_list_devices(int* count);
     [LibraryImport(Name)] public static partial void au_free_devices(byte** devices, int count);
     [LibraryImport(Name)] public static partial int au_get_device_name(byte* buf, nuint size);
+    [LibraryImport(Name)] public static partial int au_render(float* @out, int frames, int channels, int sample_rate);
+    [LibraryImport(Name)] public static partial int au_render_offline(float* @out, int frames, int channels, int sample_rate);
+    [LibraryImport(Name)] public static partial int au_set_render_latency(double seconds);
 
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_play(string path, nint options);
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_queue(string path, nint options);
@@ -241,4 +245,7 @@ internal static unsafe partial class Lib
     [LibraryImport(Name)] public static partial void au_decoder_close(nint decoder);
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuWaveform* au_waveform_analyze(string path, nint options, int points, void* progress, void* user, int* out_error);
     [LibraryImport(Name)] public static partial void au_waveform_release(AuWaveform* waveform);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuFingerprint* au_fingerprint_analyze(string path, nint options, double max_seconds, void* progress, void* user, int* out_error);
+    [LibraryImport(Name)] public static partial void au_fingerprint_release(AuFingerprint* fingerprint);
+    [LibraryImport(Name)] public static partial int au_fingerprint_compare(AuFingerprint* a, AuFingerprint* b, double max_offset_seconds, double* out_score, double* out_offset_seconds);
 }

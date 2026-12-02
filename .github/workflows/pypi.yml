@@ -139,10 +139,17 @@ jobs:
           name: wheels
           path: wheels
 
-      # As for the release archive, SDL2 is a system library on Linux
-      - name: SDL2
+      # Archives before 4.3 (a pull request's run builds wheels from the latest release's) need the system's SDL2 on
+      # Linux; from 4.3 SDL3 is inside libffaudio and nothing is installed, so this checks what the wheel's library needs
+      - name: SDL2 for libraries that need it
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-2.0-0
+        run: |
+          ls wheels/*-${{ matrix.tag }}.whl > /dev/null 2>&1 || exit 0
+          unzip -q -o -j wheels/*-${{ matrix.tag }}.whl "ffaudio/_libs/libffaudio.so.4" -d needed || exit 0
+          if readelf -d needed/libffaudio.so.4 | grep 'libSDL2' > /dev/null; then
+            echo "::notice::These libraries are from before 4.3 and need the system's SDL2: installing it"
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-2.0-0
+          fi
 
       # Installed from the folder as pip would from PyPI (it picks the wheel by its tag), then tested from outside
       # the source tree, so the installed package is the one imported
@@ -150,6 +157,7 @@ jobs:
         shell: bash
         env:
           SDL_AUDIODRIVER: dummy
+          SDL_AUDIO_DRIVER: dummy
         run: |
           if ! ls wheels/*-${{ matrix.tag }}.whl > /dev/null 2>&1; then
             echo "::notice::No ${{ matrix.tag }} wheel: the release has no archive for it"

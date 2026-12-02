@@ -125,14 +125,14 @@ static bool count_visitor(const char *path, const AuReplayGain *rg, void *user) 
 
 static void test_threads(void) {
     au_gain_cache_clear();
-    SDL_Thread *t[4];
-    for (int i = 0; i < 4; i++) t[i] = SDL_CreateThread(hammer, "cache_hammer", (void *)(intptr_t)i);
+    FfThread *t[4];
+    for (int i = 0; i < 4; i++) t[i] = ffa_thread_create(hammer, "cache_hammer", (void *)(intptr_t)i);
     for (int i = 0; i < 20; i++) {
         int n = 0;
         au_gain_cache_foreach(count_visitor, &n);
         CHECK(n <= 50);
     }
-    for (int i = 0; i < 4; i++) SDL_WaitThread(t[i], NULL);
+    for (int i = 0; i < 4; i++) ffa_thread_join(t[i]);
     CHECK(au_gain_cache_count() <= 50);
     au_gain_cache_clear();
 }
@@ -254,11 +254,11 @@ static void test_survives_shutdown(void) {
     au_gain_cache_clear();
 }
 
-static SDL_atomic_t keep_setting;
+static FfAtomic keep_setting;
 static int set_loop(void *arg) {
     (void)arg;
     int i = 0;
-    while (SDL_AtomicGet(&keep_setting)) {
+    while (ffa_load(&keep_setting)) {
         const AuReplayGain rg = track_gain(-(i++ % 10));
         au_gain_cache_set(fx("rg_untagged.flac"), &rg);
         if (i % 3 == 0) au_gain_cache_remove(fx("rg_untagged.flac"));
@@ -269,16 +269,16 @@ static int set_loop(void *arg) {
 static void test_updates_during_shutdown(void) {
     // Cache updates from another thread while the player starts and stops must be safe
     au_gain_cache_clear();
-    SDL_AtomicSet(&keep_setting, 1);
-    SDL_Thread *t = SDL_CreateThread(set_loop, "cache_setter", NULL);
+    ffa_store(&keep_setting, 1);
+    FfThread *t = ffa_thread_create(set_loop, "cache_setter", NULL);
     for (int i = 0; i < 5; i++) {
         start_player();
         au_play(fx("rg_untagged.flac"), NULL);
         tc_sleep_ms(50);
         au_shutdown();
     }
-    SDL_AtomicSet(&keep_setting, 0);
-    SDL_WaitThread(t, NULL);
+    ffa_store(&keep_setting, 0);
+    ffa_thread_join(t);
     au_gain_cache_clear();
 }
 

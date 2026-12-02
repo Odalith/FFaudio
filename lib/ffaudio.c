@@ -25,7 +25,7 @@
  *
  * Every public function that changes playback posts a message to the control thread and returns.
  * The control thread is the only place where tracks are created, moved between mixer slots
- * (together with the SDL callback, both under the device lock) and destroyed, and it is the only
+ * (together with the audio callback, both under the device lock) and destroyed, and it is the only
  * thread that calls user callbacks. Callbacks are dispatched after a message has been fully
  * handled, so calling the API from a callback is safe: it just queues another message.
  */
@@ -72,40 +72,62 @@ static void msg_free(Msg *m) {
     av_free(m);
 }
 
+// Set on the control thread only: msg_post() runs on any thread (a cache update, a log line) also while the control
+// thread is starting, so it can not read control_thread_id
+#if defined(_MSC_VER)
+static __declspec(thread) bool in_control_thread;
+#else
+static __thread bool in_control_thread;
+#endif
+
 static void msg_post(AudioPlayer *ap, Msg *m) {
     CHAOS("msg_post");
-    SDL_LockMutex(ap->msg_mutex);
+    if (in_control_thread) ap->control_posted = true;   // a callback's reply: a CMD_SYNC waits for it
+    ffa_mutex_lock(ap->msg_mutex);
     m->next = NULL;
     if (ap->msg_tail) ap->msg_tail->next = m;
     else ap->msg_head = m;
     ap->msg_tail = m;
-    SDL_UnlockMutex(ap->msg_mutex);
-    SDL_SemPost(ap->wake_sem);
+    ffa_mutex_unlock(ap->msg_mutex);
+    ffa_sem_post(ap->wake_sem);
 }
 
 static bool on_control_thread(const AudioPlayer *ap) {
-    return ap->control_thread_id && SDL_ThreadID() == ap->control_thread_id;
+    return ap->control_thread_id && ffa_thread_self() == ap->control_thread_id;
+}
+
+bool ff_on_control_thread(const AudioPlayer *ap) {
+    return on_control_thread(ap);
+}
+
+int ff_control_sync(AudioPlayer *ap, FfSem *done) {
+    Msg *m = msg_new(CMD_SYNC);
+    if (!m) return AU_ERR_NO_MEMORY;
+    m->done = done;
+    msg_post(ap, m);
+    ffa_sem_wait(done);
+    return ffa_load(&ap->shutting_down) ? AU_ERR_NOT_INITIALIZED : AU_OK;
 }
 
 // Held while audio_player is cleared in au_shutdown() and while the ReplayGain cache (usable from any thread,
 // at any time) posts to the player, so a cache update racing with au_shutdown() never touches a freed player.
-static SDL_mutex *lifecycle_mutex_ptr = NULL;
+static FfMutex *lifecycle_mutex_ptr = NULL;
 static FfOnce lifecycle_once = FF_ONCE_INIT;
 
 static void create_lifecycle_mutex(void) {
-    lifecycle_mutex_ptr = SDL_CreateMutex();
+    lifecycle_mutex_ptr = ffa_mutex_create();
 }
 
-static SDL_mutex *lifecycle_mutex(void) {
+static FfMutex *lifecycle_mutex(void) {
     ff_once(&lifecycle_once, create_lifecycle_mutex);
     return lifecycle_mutex_ptr;
 }
 
 void ff_gain_cache_changed(const char *path) {
     CHAOS("ff_gain_cache_changed");
-    SDL_mutex *lock = lifecycle_mutex();
+    FfMutex *lock = lifecycle_mutex();
     if (!lock) return;
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     AudioPlayer *ap = audio_player;
     if (ap && !ffa_load(&ap->shutting_down)) {
         Msg *m = msg_new(CMD_GAIN_CACHE_CHANGED);
@@ -115,7 +137,7 @@ void ff_gain_cache_changed(const char *path) {
         }
         if (m) msg_post(ap, m);
     }
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
 }
 
 // FFmpeg's own messages, as AU_EVENT_LOG instead of lines on the application's stderr. Their levels are one step
@@ -172,16 +194,16 @@ void ff_log(const enum AU_LOG_LEVEL level, const char *fmt, ...) {
     if (!m) { av_free(text); return; }
     m->str = text;
     m->level = level;
-    SDL_mutex *lock = lifecycle_mutex();
+    FfMutex *lock = lifecycle_mutex();
     if (!lock) { msg_free(m); return; }
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     AudioPlayer *ap = audio_player;
     if (ap && !ffa_load(&ap->shutting_down)) {
         m->request = ffa_load(&ap->request_count);
         msg_post(ap, m);
         m = NULL;
     }
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
     msg_free(m);
 }
 
@@ -261,39 +283,39 @@ static TrackPub *pub_find(AudioPlayer *ap, const int32_t handle) {
 }
 
 static void pub_add(AudioPlayer *ap, const int32_t handle) {
-    SDL_LockMutex(ap->pub_mutex);
+    ffa_mutex_lock(ap->pub_mutex);
     if (ap->n_pubs == ap->cap_pubs) {
         const int cap = ap->cap_pubs ? ap->cap_pubs * 2 : 8;
         TrackPub *arr = av_realloc_array(ap->pubs, cap, sizeof(TrackPub));
-        if (!arr) { SDL_UnlockMutex(ap->pub_mutex); return; } // the track is then just not published
+        if (!arr) { ffa_mutex_unlock(ap->pub_mutex); return; } // the track is then just not published
         ap->pubs = arr;
         ap->cap_pubs = cap;
     }
     ap->pubs[ap->n_pubs++] = (TrackPub){ .handle = handle };
-    SDL_UnlockMutex(ap->pub_mutex);
+    ffa_mutex_unlock(ap->pub_mutex);
 }
 
 static void pub_remove(AudioPlayer *ap, const int32_t handle) {
-    SDL_LockMutex(ap->pub_mutex);
+    ffa_mutex_lock(ap->pub_mutex);
     TrackPub *p = pub_find(ap, handle);
     if (p) {
         au_media_info_release(p->info);
         *p = ap->pubs[--ap->n_pubs];
     }
-    SDL_UnlockMutex(ap->pub_mutex);
+    ffa_mutex_unlock(ap->pub_mutex);
 }
 
 static void pub_clear(AudioPlayer *ap) {
-    SDL_LockMutex(ap->pub_mutex);
+    ffa_mutex_lock(ap->pub_mutex);
     for (int i = 0; i < ap->n_pubs; i++) au_media_info_release(ap->pubs[i].info);
     ap->n_pubs = 0;
-    SDL_UnlockMutex(ap->pub_mutex);
+    ffa_mutex_unlock(ap->pub_mutex);
 }
 
 void ff_publish_info(AudioPlayer *ap, const int32_t handle, const AuMediaInfo *info) {
     CHAOS("ff_publish_info");
     const AuMediaInfo *ref = media_info_retain(info);
-    SDL_LockMutex(ap->pub_mutex);
+    ffa_mutex_lock(ap->pub_mutex);
     TrackPub *p = pub_find(ap, handle);
     const AuMediaInfo *old = NULL;
     if (p) {
@@ -301,20 +323,20 @@ void ff_publish_info(AudioPlayer *ap, const int32_t handle, const AuMediaInfo *i
         p->info = ref;
         ref = NULL;
     }
-    SDL_UnlockMutex(ap->pub_mutex);
+    ffa_mutex_unlock(ap->pub_mutex);
     au_media_info_release(old);
     au_media_info_release(ref);
 }
 
 void ff_publish_gain(AudioPlayer *ap, const int32_t handle, const double gain_db) {
     CHAOS("ff_publish_gain");
-    SDL_LockMutex(ap->pub_mutex);
+    ffa_mutex_lock(ap->pub_mutex);
     TrackPub *p = pub_find(ap, handle);
     if (p) {
         p->gain_db = gain_db;
         p->gain_known = true;
     }
-    SDL_UnlockMutex(ap->pub_mutex);
+    ffa_mutex_unlock(ap->pub_mutex);
 }
 
 static TrackState *registry_find(AudioPlayer *ap, const int32_t handle) {
@@ -378,7 +400,7 @@ static void destroy_ended_tracks(AudioPlayer *ap) {
     for (int i = ap->n_tracks - 1; i >= 0; i--) {
         TrackState *t = ap->tracks[i];
         if (!t->ended) continue;
-        lock_mixer(ap); // the SDL callback moves tracks out of its slots
+        lock_mixer(ap); // the audio callback moves tracks out of its slots
         const bool in_mixer = mixer_has_track(&ap->mixer, t);
         unlock_mixer(ap);
         if (in_mixer) continue;
@@ -409,8 +431,9 @@ static void destroy_ended_tracks(AudioPlayer *ap) {
 //| Mixer slot helpers (control thread)                 |
 //+-----------------------------------------------------+
 
-static void lock_mixer(AudioPlayer *ap) { if (ap->device_id) SDL_LockAudioDevice(ap->device_id); }
-static void unlock_mixer(AudioPlayer *ap) { if (ap->device_id) SDL_UnlockAudioDevice(ap->device_id); }
+// The output's lock: the device callback (the mixer) runs under it. A no-op while no output is open.
+static void lock_mixer(AudioPlayer *ap) { ap->output->lock(ap); }
+static void unlock_mixer(AudioPlayer *ap) { ap->output->unlock(ap); }
 
 static void remove_from_mixer(AudioPlayer *ap, TrackState *t) {
     CHAOS("remove_from_mixer");
@@ -443,9 +466,9 @@ static double fade_for(const TrackState *incoming, const AuFade *fallback, const
 }
 
 static void publish_idle_status(AudioPlayer *ap) {
-    SDL_LockMutex(ap->status_mutex);
+    ffa_mutex_lock(ap->status_mutex);
     ap->status = (StatusSnapshot){ .handle = 0, .position = -1, .duration = -1 };
-    SDL_UnlockMutex(ap->status_mutex);
+    ffa_mutex_unlock(ap->status_mutex);
 }
 
 static void update_device_running(AudioPlayer *ap) {
@@ -702,7 +725,7 @@ static void cmd_filters(AudioPlayer *ap, const Msg *msg) {
         case CMD_SET_DOWNMIX:
         case CMD_SET_UPMIX:
         case CMD_SET_SOURCE_FILTERS:
-            SDL_LockMutex(ap->format_mutex);
+            ffa_mutex_lock(ap->format_mutex);
             if (msg->type == CMD_SET_GLOBAL_FILTERS) set_setting_string(&ap->global_filters, msg->str);
             else if (msg->type == CMD_SET_SOURCE_FILTERS) set_setting_string(&ap->source_filters, msg->str);
             else if (msg->type == CMD_SET_DOWNMIX) {
@@ -713,7 +736,7 @@ static void cmd_filters(AudioPlayer *ap, const Msg *msg) {
                 ap->upmix = (AU_UPMIX)msg->i64;
                 set_setting_string(&ap->upmix_filters, msg->str);
             }
-            SDL_UnlockMutex(ap->format_mutex);
+            ffa_mutex_unlock(ap->format_mutex);
             flag_live_tracks(ap, msg->type != CMD_SET_GLOBAL_FILTERS);
             break;
         case CMD_UPDATE_TRACK_FILTERS: {
@@ -740,7 +763,7 @@ static int reopen_output(AudioPlayer *ap, const bool use_default, const char *na
     CHAOS("reopen_output");
     Mixer *m = &ap->mixer;
     const int old_rate = m->rate, old_channels = m->channels;
-    const bool had_device = ap->device_id != 0;
+    const bool had_device = ap->device_open;
 
     lock_mixer(ap);
     TrackState *cur = m->current, *next = m->next;
@@ -750,6 +773,7 @@ static int reopen_output(AudioPlayer *ap, const bool use_default, const char *na
     output_close(ap);
 
     int ret = output_open(ap, use_default, name, index);
+    if (ret == AU_ERR_NOTHING_TO_DO) return AU_OK;   // the backend opens it later by itself (OUTPUT_REOPEN)
     bool fell_back = false;
     if (ret < 0 && !use_default) {
         ff_log(AU_LOG_ERROR, "Failed to open audio device '%s', trying the default device", name ? name : "?");
@@ -801,10 +825,10 @@ static void tap_install(AudioPlayer *ap) {
     const Mixer *m = &ap->mixer;
     ap->tap_enabled = true;
     if (m->rate <= 0 || m->channels <= 0) return;
-    SDL_LockMutex(ap->tap_mutex);
+    ffa_mutex_lock(ap->tap_mutex);
     MeterTap *tp = &ap->tap;
     if (tp->buf && tp->rate == m->rate && tp->channels == m->channels) {
-        SDL_UnlockMutex(ap->tap_mutex);
+        ffa_mutex_unlock(ap->tap_mutex);
         return;
     }
     const int64_t want = FFMAX((int64_t)m->rate / 2, 16384) + 4 * (int64_t)FFMAX(m->buf_frames, 1024);
@@ -822,7 +846,7 @@ static void tap_install(AudioPlayer *ap) {
     ffa_store_relaxed(&tp->written, 0);
     ffa_store_relaxed(&tp->published, 0);
     unlock_mixer(ap);
-    SDL_UnlockMutex(ap->tap_mutex);
+    ffa_mutex_unlock(ap->tap_mutex);
     av_free(old);
 }
 
@@ -837,7 +861,7 @@ void ff_request_tap(AudioPlayer *ap) {
 static int cmd_configure_device(AudioPlayer *ap, const Msg *msg) {
     CHAOS("cmd_configure_device");
     const bool use_default = !msg->str;
-    if (ap->device_id) {
+    if (ap->device_open) {
         if (use_default && ap->use_default_device)
             return AU_ERR_NOTHING_TO_DO;
         if (!use_default && !ap->use_default_device && ap->audio_device_name &&
@@ -850,7 +874,7 @@ static int cmd_configure_device(AudioPlayer *ap, const Msg *msg) {
     ap->audio_device_index = -1;
     if (!use_default && !(ap->audio_device_name = av_strdup(msg->str)))
         return AU_ERR_NO_MEMORY;
-    if (!ap->device_id) return AU_OK; // only recorded: the device opens when it is needed (ensure_device())
+    if (!ap->device_open) return AU_OK; // only recorded: the device opens when it is needed (ensure_device())
 
     return reopen_output(ap, use_default, ap->audio_device_name, ap->audio_device_index);
 }
@@ -863,11 +887,11 @@ static bool valid_output_format(const int channels, const int rate) {
 static int cmd_set_output_format(AudioPlayer *ap, const Msg *msg) {
     CHAOS("cmd_set_output_format");
     const int channels = (int)msg->i64, rate = (int)msg->d;
-    if (ap->device_id && channels == ap->output_channels && rate == ap->output_sample_rate)
+    if (ap->device_open && channels == ap->output_channels && rate == ap->output_sample_rate)
         return AU_ERR_NOTHING_TO_DO;
     ap->output_channels = channels;
     ap->output_sample_rate = rate;
-    if (!ap->device_id) return AU_OK; // only recorded, as the device
+    if (!ap->device_open) return AU_OK; // only recorded, as the device
     return reopen_output(ap, ap->use_default_device, ap->audio_device_name, ap->audio_device_index);
 }
 
@@ -876,7 +900,7 @@ static int cmd_set_output_format(AudioPlayer *ap, const Msg *msg) {
 // (ensure_convert_graph()). AU_EVENT_DEVICE reports an open.
 static int ensure_device(AudioPlayer *ap) {
     CHAOS("ensure_device");
-    if (ap->device_id) return AU_OK;
+    if (ap->device_open) return AU_OK;
     return reopen_output(ap, ap->use_default_device, ap->audio_device_name, ap->audio_device_index);
 }
 
@@ -901,11 +925,11 @@ static bool device_for_track(AudioPlayer *ap, TrackState *t) {
 // first track can be open before an au_queue() right after its au_play() is handled.)
 static bool track_command_pending(AudioPlayer *ap) {
     CHAOS("track_command_pending");
-    SDL_LockMutex(ap->msg_mutex);
+    ffa_mutex_lock(ap->msg_mutex);
     bool pending = false;
     for (const Msg *m = ap->msg_head; m && !pending; m = m->next)
         pending = m->type == CMD_PLAY || m->type == CMD_SET_NEXT;
-    SDL_UnlockMutex(ap->msg_mutex);
+    ffa_mutex_unlock(ap->msg_mutex);
     return pending;
 }
 
@@ -962,7 +986,7 @@ static void report_duration(TrackState *t) {
 // Housekeeping reports every track; a track's start reports its own first, as the end of the wait comes before the
 // start (the mixer only takes a track that is not buffering), but the control thread handles the mixer's events
 // before housekeeping, so AU_EVENT_TRACK_STARTED came before the AU_EVENT_BUFFERING that ended the wait.
-static void report_buffering(TrackState *t, const uint32_t now) {
+static void report_buffering(TrackState *t, const uint64_t now) {
     if (t->ended || !t->network) return;
     const int b = ffa_load(&t->buffering);
     if (b != t->buffering_reported || (b && now - t->buffering_note_ticks >= 500)) {
@@ -981,10 +1005,10 @@ static void report_buffering(TrackState *t, const uint32_t now) {
 static void report_opened(TrackState *t) {
     if (t->opened_reported) return;
     t->opened_reported = true;
-    SDL_LockMutex(t->seek_mutex);
+    ffa_mutex_lock(t->seek_mutex);
     const AuEvent opened = { .type = AU_EVENT_TRACK_OPENED, .handle = t->handle,
                              .data.opened = { track_duration(t), t->live, t->info ? t->info->seekable : false } };
-    SDL_UnlockMutex(t->seek_mutex);
+    ffa_mutex_unlock(t->seek_mutex);
     note_add(opened);
     report_duration(t);
 }
@@ -1041,7 +1065,7 @@ static void process_mixer_events(AudioPlayer *ap) {
         switch (e->type) {
             case MIX_EV_TRACK_STARTED:
                 report_opened(t);                     // its MSG_TRACK_OPENED may not have been handled yet
-                report_buffering(t, SDL_GetTicks());  // and the end of its wait for data, from housekeeping
+                report_buffering(t, ffa_ticks_ms());  // and the end of its wait for data, from housekeeping
                 note_add((AuEvent){ .type = AU_EVENT_TRACK_STARTED, .handle = t->handle });
                 break;
             case MIX_EV_TRACK_LOOPED:
@@ -1085,20 +1109,40 @@ static void free_device_list(char **list, const int n) {
     av_free(list);
 }
 
+// The output devices' names, as the backend lists them
+typedef struct NameList {
+    char **names;
+    int n, cap;
+    bool failed;
+} NameList;
+
+static void name_list_add(void *ctx, const char *name) {
+    NameList *l = ctx;
+    if (l->failed) return;
+    if (l->n == l->cap) {
+        const int cap = l->cap ? l->cap * 2 : 8;
+        char **grown = av_realloc_array(l->names, (size_t)cap, sizeof(char *));
+        if (!grown) { l->failed = true; return; }
+        l->names = grown;
+        l->cap = cap;
+    }
+    if (!(l->names[l->n] = av_strdup(name))) { l->failed = true; return; }
+    l->n++;
+}
+
 // Compare the output devices with the last known list; notify the application when they differ.
 // Comparing (instead of trusting the events) also ignores the "added" events SDL sends for every
 // device at start-up.
 static void check_device_list(AudioPlayer *ap) {
     CHAOS("check_device_list");
-    ap->devices_checked_at = SDL_GetTicks();
-    const int n = SDL_GetNumAudioDevices(0);
-    if (n < 0) return;
-    char **list = n ? av_calloc(n, sizeof(char *)) : NULL;
-    if (n && !list) return;
-    for (int i = 0; i < n; i++) {
-        const char *name = SDL_GetAudioDeviceName(i, 0);
-        list[i] = av_strdup(name ? name : "");
+    ap->devices_checked_at = ffa_ticks_ms();
+    NameList l = {0};
+    if (ap->output->list_devices(name_list_add, &l) < 0 || l.failed) {
+        free_device_list(l.names, l.n);
+        return;
     }
+    const int n = l.n;
+    char **list = l.names;
 
     bool same = n == ap->n_known_devices;
     for (int i = 0; same && i < n; i++)
@@ -1119,20 +1163,6 @@ static void check_device_list(AudioPlayer *ap) {
     }
 }
 
-// SDL calls this for every event added to its queue, on the thread that adds it. It only looks: the events stay in
-// the queue for the application (taking them used to swallow the keyboard, mouse and window events of applications
-// that also use SDL).
-static int SDLCALL device_event_watch(void *userdata, SDL_Event *e) {
-    CHAOS("device_event_watch");
-    AudioPlayer *ap = userdata;
-    if ((e->type == SDL_AUDIODEVICEADDED || e->type == SDL_AUDIODEVICEREMOVED) && !e->adevice.iscapture) {
-        ffa_store(&ap->device_events, 1);
-        const int open = ffa_load(&ap->open_device);
-        if (e->type == SDL_AUDIODEVICEREMOVED && open && e->adevice.which == (Uint32)open)
-            ffa_store(&ap->open_device_lost, 1);
-    }
-    return 1;
-}
 
 static void housekeeping(AudioPlayer *ap) {
     CHAOS("housekeeping");
@@ -1146,9 +1176,9 @@ static void housekeeping(AudioPlayer *ap) {
         && ffa_load(&cur->loops_remaining) == 0) {
         const double end = track_duration(cur); // positions count from 0, so the track ends at its duration
         const double lead = ap->prepare_next_seconds + FFMAX(0.0, ap->crossfade.on_track_end.seconds);
-        SDL_LockMutex(ap->format_mutex);
+        ffa_mutex_lock(ap->format_mutex);
         const double speed = ap->speed > 0 ? ap->speed : 1.0;
-        SDL_UnlockMutex(ap->format_mutex);
+        ffa_mutex_unlock(ap->format_mutex);
         // lead is wall clock time; with a command pending, the next round asks if it is still needed
         if (end >= 0 && (end - pos) / speed <= lead && !track_command_pending(ap)) {
             cur->prepare_next_sent = true;
@@ -1173,23 +1203,35 @@ static void housekeeping(AudioPlayer *ap) {
     }
 
     // Network tracks waiting for data: every change, and progress every 500 ms while it lasts
-    const uint32_t now = SDL_GetTicks();
+    const uint64_t now = ffa_ticks_ms();
     for (int i = 0; i < ap->n_tracks; i++) report_buffering(ap->tracks[i], now);
 
-    // Devices coming and going, as seen by device_event_watch. SDL3 (under sdl2-compat) only delivers device events
-    // while the queue is pumped: an application with SDL video does that itself, on the thread SDL requires for
-    // video, so it is only done here without video.
-    if (!SDL_WasInit(SDL_INIT_VIDEO)) SDL_PumpEvents();
-    const bool check_devices = ffa_exchange(&ap->device_events, 0) != 0;
-    if (ffa_exchange(&ap->open_device_lost, 0) && ap->device_id) {
+    // Devices coming and going, as the backend saw them
+    const int device_news = ap->output->poll(ap);
+    const bool check_devices = (device_news & OUTPUT_DEVICES_CHANGED) != 0;
+    if ((device_news & OUTPUT_DEVICE_LOST) && ap->device_open) {
         ff_log(AU_LOG_WARNING, "Audio device removed, switching to the default device");
         ap->use_default_device = true;
         av_freep(&ap->audio_device_name);
         ap->audio_device_index = -1;
         reopen_output(ap, true, NULL, -1);
     }
+    // The output should be open in another format (a render in a new format, the default device's new format)
+    if (device_news & OUTPUT_REOPEN)
+        reopen_output(ap, ap->use_default_device, ap->audio_device_name, ap->audio_device_index);
+    else if ((device_news & OUTPUT_RENAMED) && ap->device_open) {
+        // SDL3 moved the system default to other hardware by itself, in the same format: the new name
+        const Mixer *m = &ap->mixer;
+        ffa_mutex_lock(ap->format_mutex);
+        char *name = av_strdup(ap->device_in_use ? ap->device_in_use : "");
+        ffa_mutex_unlock(ap->format_mutex);
+        ff_log(AU_LOG_INFO, "The system default audio device is now '%s'", name ? name : "?");
+        note_add_owned((AuEvent){ .type = AU_EVENT_DEVICE,
+                                  .data.device = { .ok = true, .sample_rate = m->rate, .channels = m->channels } },
+                       name, NULL);
+    }
     // SDL2 only reports the removal of the open device, so the list is also compared every few seconds
-    if (check_devices || SDL_GetTicks() - ap->devices_checked_at >= DEVICE_POLL_MS)
+    if (check_devices || ffa_ticks_ms() - ap->devices_checked_at >= DEVICE_POLL_MS)
         check_device_list(ap);
 }
 
@@ -1198,7 +1240,7 @@ static void housekeeping(AudioPlayer *ap) {
 //+-----------------------------------------------------+
 
 static void finish_sync(Msg *msg) {
-    if (msg->done) SDL_SemPost(msg->done);
+    if (msg->done) ffa_sem_post(msg->done);
 }
 
 static bool handle_msg(AudioPlayer *ap, Msg *msg) {
@@ -1234,13 +1276,14 @@ static bool handle_msg(AudioPlayer *ap, Msg *msg) {
             }
             break;
         case CMD_SET_REPLAYGAIN:
-            SDL_LockMutex(ap->format_mutex);
+            ffa_mutex_lock(ap->format_mutex);
             ap->replaygain = msg->replaygain;
-            SDL_UnlockMutex(ap->format_mutex);
+            ffa_mutex_unlock(ap->format_mutex);
             for (int i = 0; i < ap->n_tracks; i++)
                 if (!ap->tracks[i]->ended)
                     track_update_gain(ap->tracks[i], false);
             break;
+        case CMD_SYNC:             break;   // kept by the control loop until a round leaves nothing waiting
         case CMD_SHUTDOWN:         return false;
         case MSG_LOG:
             note_add_owned((AuEvent){ .type = AU_EVENT_LOG,
@@ -1281,19 +1324,21 @@ static int control_thread(void *arg) {
     ff_thread_use_c_locale();
     AudioPlayer *ap = arg;
     Msg *shutdown_msg = NULL;
-    // Recognising itself is what lets callbacks call the API inline. SDL2 sets the id SDL_GetThreadID() returns only
-    // when the thread runs, so au_init() usually read 0: every synchronous call from a callback then waited for
-    // the thread making it.
-    ap->control_thread_id = SDL_ThreadID();
-    SDL_SemPost(ap->started_sem);
+    // Recognising itself is what lets callbacks call the API inline: the thread records its own id, and au_init()
+    // waits for it (an id read from the creating side could be missing when a callback first runs)
+    ap->control_thread_id = ffa_thread_self();
+    in_control_thread = true;
+    ffa_sem_post(ap->started_sem);
+    Msg *syncs = NULL;   // CMD_SYNC requests waiting for a round in which the callbacks posted nothing
 
     while (!shutdown_msg) {
-        SDL_SemWaitTimeout(ap->wake_sem, ap->n_tracks || ap->n_dying ? CONTROL_PLAYING_MS : CONTROL_IDLE_MS);
+        ffa_sem_wait_ms(ap->wake_sem, ap->n_tracks || ap->n_dying ? CONTROL_PLAYING_MS : CONTROL_IDLE_MS);
         CHAOS("control_thread woke");   // a late wake: messages and mixer events pile up (tests/test_races.c)
-        SDL_LockMutex(ap->msg_mutex);
+        ffa_mutex_lock(ap->msg_mutex);
         Msg *list = ap->msg_head;
         ap->msg_head = ap->msg_tail = NULL;
-        SDL_UnlockMutex(ap->msg_mutex);
+        ffa_mutex_unlock(ap->msg_mutex);
+        ap->control_posted = false;
 
         process_mixer_events(ap);
 
@@ -1304,6 +1349,11 @@ static int control_thread(void *arg) {
                 // Commands after shutdown are dropped
                 finish_sync(msg);
                 msg_free(msg);
+                continue;
+            }
+            if (msg->type == CMD_SYNC) {
+                msg->next = syncs;
+                syncs = msg;
                 continue;
             }
             if (!handle_msg(ap, msg)) {
@@ -1322,6 +1372,20 @@ static int control_thread(void *arg) {
             dispatch_notes(ap);
             destroy_ended_tracks(ap);
         }
+        if (syncs) {
+            // Everything posted before a sync came before it in the queue and is handled. Done unless this round's
+            // callbacks posted something (an au_queue() in reply to PREPARE_NEXT): the next round handles that and
+            // answers. Messages from other threads (log lines, say) do not hold a sync back.
+            if (!ap->control_posted || shutdown_msg) {
+                if (shutdown_msg) ffa_store(&ap->shutting_down, 1);
+                while (syncs) {
+                    Msg *m = syncs;
+                    syncs = m->next;
+                    finish_sync(m);
+                    msg_free(m);
+                }
+            }
+        }
     }
 
     ffa_store(&ap->shutting_down, 1);
@@ -1331,6 +1395,7 @@ static int control_thread(void *arg) {
     notes.n = notes.cap = 0;
     finish_sync(shutdown_msg);
     msg_free(shutdown_msg);
+    ap->output->thread_done();   // after the last backend call (shutdown_tracks() closed the device)
     return 0;
 }
 
@@ -1360,15 +1425,15 @@ static void player_free(AudioPlayer *ap) {
     av_channel_layout_uninit(&ap->audio_target.ch_layout);
     ring_storage_free_all(ap); // the tracks gave their storage back when they were destroyed
     av_free(ap->tap.buf);      // the device is closed: nothing writes it
-    SDL_DestroyMutex(ap->msg_mutex);
-    SDL_DestroySemaphore(ap->wake_sem);
-    SDL_DestroyMutex(ap->format_mutex);
-    SDL_DestroyCond(ap->format_cond);
-    SDL_DestroyMutex(ap->status_mutex);
-    SDL_DestroyMutex(ap->ring_pool_mutex);
-    SDL_DestroySemaphore(ap->started_sem);
-    SDL_DestroyMutex(ap->pub_mutex);
-    SDL_DestroyMutex(ap->tap_mutex);
+    ffa_mutex_destroy(ap->msg_mutex);
+    ffa_sem_destroy(ap->wake_sem);
+    ffa_mutex_destroy(ap->format_mutex);
+    ffa_cond_destroy(ap->format_cond);
+    ffa_mutex_destroy(ap->status_mutex);
+    ffa_mutex_destroy(ap->ring_pool_mutex);
+    ffa_sem_destroy(ap->started_sem);
+    ffa_mutex_destroy(ap->pub_mutex);
+    ffa_mutex_destroy(ap->tap_mutex);
     av_free(ap);
 }
 
@@ -1379,11 +1444,59 @@ static void early_log(const AuEventFn on_event, void *user_data, const char *mes
     else events_push(&e);
 }
 
+//+-----------------------------------------------------+
+//| Hints                                               |
+//+-----------------------------------------------------+
+
+// Options fixed for a player's lifetime, set before au_init() (process-wide, kept across players, as SDL's hints)
+static bool hint_output_application = false;   // AU_HINT_OUTPUT; under the lifecycle lock
+
+int au_set_hint(const char *name, const char *value) {
+    if (!name) return AU_ERR_INVALID_ARGUMENT;
+    if (strcmp(name, AU_HINT_OUTPUT) != 0) return AU_ERR_INVALID_ARGUMENT;
+    bool application;
+    if (!value || strcmp(value, "device") == 0) application = false;
+    else if (strcmp(value, "application") == 0) application = true;
+    else return AU_ERR_INVALID_ARGUMENT;
+    FfMutex *lock = lifecycle_mutex();
+    if (!lock) return AU_ERR_NO_MEMORY;
+    ffa_mutex_lock(lock);
+    const bool running = audio_player != NULL;
+    if (!running) hint_output_application = application;
+    ffa_mutex_unlock(lock);
+    return running ? AU_ERR_ALREADY_INITIALIZED : AU_OK;
+}
+
+// The output the hints ask for; NULL when this build has none of that kind
+static const OutputBackend *chosen_output(void) {
+    FfMutex *lock = lifecycle_mutex();
+    ffa_mutex_lock(lock);
+    const bool application = hint_output_application;
+    ffa_mutex_unlock(lock);
+    if (application) return &output_app;
+#if defined(FFAUDIO_HAVE_SDL3)
+    return &output_sdl3;
+#elif defined(FFAUDIO_HAVE_SDL2)
+    return &output_sdl2;
+#else
+    return NULL;
+#endif
+}
+
 int au_init(const char *app_name, const AuEventFn on_event, void *user_data) {
     if (audio_player) return AU_ERR_ALREADY_INITIALIZED;
+    const OutputBackend *output = chosen_output();
+    if (!output) {
+        events_open();   // a polling application can read why
+        early_log(on_event, user_data, "This build of ffaudio has no audio device output (built without SDL): set "
+                                       "AU_HINT_OUTPUT to \"application\" and take the audio with au_render()");
+        return AU_ERR_UNSUPPORTED;
+    }
 
     AudioPlayer *ap = av_mallocz(sizeof(AudioPlayer));
     if (!ap) return AU_ERR_NO_MEMORY;
+    int fail_code = AU_ERR_SDL;
+    ap->output = output;   // first: lock_mixer() goes through it
     ap->saved_log_level = av_log_get_level();
 
     // The defaults of the settings: each has a setter
@@ -1406,15 +1519,15 @@ int au_init(const char *app_name, const AuEventFn on_event, void *user_data) {
     const AuCrossfade no_fades = {0};
     apply_crossfade_config(ap, &no_fades); // no device yet: lock_mixer() does nothing
 
-    ap->msg_mutex = SDL_CreateMutex();
-    ap->wake_sem = SDL_CreateSemaphore(0);
-    ap->format_mutex = SDL_CreateMutex();
-    ap->format_cond = SDL_CreateCond();
-    ap->status_mutex = SDL_CreateMutex();
-    ap->ring_pool_mutex = SDL_CreateMutex();
-    ap->started_sem = SDL_CreateSemaphore(0);
-    ap->pub_mutex = SDL_CreateMutex();
-    ap->tap_mutex = SDL_CreateMutex();
+    ap->msg_mutex = ffa_mutex_create();
+    ap->wake_sem = ffa_sem_create(0);
+    ap->format_mutex = ffa_mutex_create();
+    ap->format_cond = ffa_cond_create();
+    ap->status_mutex = ffa_mutex_create();
+    ap->ring_pool_mutex = ffa_mutex_create();
+    ap->started_sem = ffa_sem_create(0);
+    ap->pub_mutex = ffa_mutex_create();
+    ap->tap_mutex = ffa_mutex_create();
     if (!ap->tap_mutex || !ap->pub_mutex || !ap->msg_mutex || !ap->wake_sem || !ap->format_mutex || !ap->format_cond || !ap->status_mutex ||
         !ap->ring_pool_mutex || !ap->started_sem)
         goto fail_sync;
@@ -1424,25 +1537,11 @@ int au_init(const char *app_name, const AuEventFn on_event, void *user_data) {
     // until then has nothing to undo but this
     av_log_set_level(AV_LOG_ERROR);
 
-    // A library must not take over the host's Ctrl-C / SIGTERM handling
-    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-    /* Try to work around an occasional ALSA buffer underflow issue when the
-     * period size is NPOT due to ALSA resampling by forcing the buffer size. */
-    if (!SDL_getenv("SDL_AUDIO_ALSA_SET_BUFFER_SIZE"))
-        SDL_setenv("SDL_AUDIO_ALSA_SET_BUFFER_SIZE", "1", 1);
-    if (app_name) {
-        SDL_SetHint(SDL_HINT_APP_NAME, app_name);
-        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_NAME, app_name);
-        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_APP_NAME, app_name);
-    }
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "music");
-    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
-
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO | SDL_INIT_EVENTS) != 0) {
-        early_log(on_event, user_data, SDL_GetError());
+    char why[256] = "";
+    if ((fail_code = ap->output->init(ap, app_name, why, sizeof(why))) < 0) {
+        early_log(on_event, user_data, why[0] ? why : au_result_string(fail_code));
         goto fail_sync;
     }
-    SDL_AddEventWatch(device_event_watch, ap);
 
     ap->use_soxr = filtergraph_soxr_available();
     // Filter graphs run audio in small chunks; FFmpeg's default (a thread pool per graph, one thread per core) gave
@@ -1450,33 +1549,34 @@ int au_init(const char *app_name, const AuEventFn on_event, void *user_data) {
     ap->filter_nbthreads = 1;
     avformat_network_init();
 
-    SDL_mutex *lock = lifecycle_mutex();
-    SDL_LockMutex(lock);
+    FfMutex *lock = lifecycle_mutex();
+    ffa_mutex_lock(lock);
     audio_player = ap;
-    SDL_UnlockMutex(lock);
-    ap->control_thread = SDL_CreateThread(control_thread, "ffa_control", ap);
+    ffa_mutex_unlock(lock);
+    ap->control_thread = ffa_thread_create(control_thread, "ffa_control", ap);
     if (!ap->control_thread) {
-        early_log(on_event, user_data, SDL_GetError());
-        SDL_LockMutex(lock);
+        early_log(on_event, user_data, "Could not start the control thread");
+        ffa_mutex_lock(lock);
         audio_player = NULL;
-        SDL_UnlockMutex(lock);
+        ffa_mutex_unlock(lock);
         avformat_network_deinit(); // a cache update's message, if one came meanwhile, is freed with the player
-        SDL_DelEventWatch(device_event_watch, ap);
-        SDL_QuitSubSystem(SDL_INIT_AUDIO | SDL_INIT_EVENTS);
+        ap->output->quit(ap);
+        fail_code = AU_ERR_SDL;
         goto fail_sync;
     }
-    SDL_SemWait(ap->started_sem); // control_thread_id is set
+    ffa_sem_wait(ap->started_sem); // control_thread_id is set
     av_log_set_callback(ffmpeg_log);   // FFmpeg's messages come as AU_EVENT_LOG (until au_shutdown())
     // No device yet: the first track (or au_open_device()) opens it, with the settings made until then
 
-    ff_log(AU_LOG_INFO, "ffaudio %s initialized (audio driver: %s, resampler: %s)", au_get_version(),
-           SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", ap->use_soxr ? "soxr" : "swr");
+    const char *driver = ap->output->driver();
+    ff_log(AU_LOG_INFO, "ffaudio %s initialized (output: %s, audio driver: %s, resampler: %s)", au_get_version(),
+           ap->output->name, driver ? driver : "none", ap->use_soxr ? "soxr" : "swr");
     return AU_OK;
 
 fail_sync:
     av_log_set_level(ap->saved_log_level);
     player_free(ap);
-    return AU_ERR_SDL;
+    return fail_code;
 }
 
 int au_shutdown(void) {
@@ -1489,30 +1589,29 @@ int au_shutdown(void) {
     }
 
     Msg *m = msg_new(CMD_SHUTDOWN);
-    SDL_sem *done = SDL_CreateSemaphore(0);
+    FfSem *done = ffa_sem_create(0);
     if (m && done) {
         m->done = done;
         msg_post(ap, m);
-        SDL_SemWait(done);
+        ffa_sem_wait(done);
     }
     else {
         msg_free(m);
     }
-    SDL_DestroySemaphore(done);
-    SDL_WaitThread(ap->control_thread, NULL);
-    SDL_DelEventWatch(device_event_watch, ap); // returns once a watch call in progress has finished
+    ffa_sem_destroy(done);
+    ffa_thread_join(ap->control_thread);
+    ap->output->quit(ap);   // the device watch has returned (it may look at the player)
 
     av_log_set_callback(av_log_default_callback); // the player's threads have ended (other threads: see ff_log())
     // The level au_init() found, unless the application chose another one meanwhile
     if (av_log_get_level() == AV_LOG_ERROR) av_log_set_level(ap->saved_log_level);
-    SDL_mutex *lock = lifecycle_mutex();
-    SDL_LockMutex(lock);
+    FfMutex *lock = lifecycle_mutex();
+    ffa_mutex_lock(lock);
     audio_player = NULL;
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
     player_free(ap);
 
     avformat_network_deinit();
-    SDL_QuitSubSystem(SDL_INIT_AUDIO | SDL_INIT_EVENTS);
     events_close();
     return AU_OK;
 }
@@ -1520,6 +1619,7 @@ int au_shutdown(void) {
 int au_set_device(const char *name) {
     AudioPlayer *ap = audio_player;
     if (!ap) return AU_ERR_NOT_INITIALIZED;
+    if (ap->output == &output_app) return AU_ERR_UNSUPPORTED;
     if (name && !name[0]) return AU_ERR_INVALID_ARGUMENT;
     ffa_fetch_add(&ap->request_count, 1);
 
@@ -1533,6 +1633,7 @@ int au_set_device(const char *name) {
 int au_open_device(void) {
     AudioPlayer *ap = audio_player;
     if (!ap) return AU_ERR_NOT_INITIALIZED;
+    if (ap->output == &output_app) return AU_ERR_UNSUPPORTED;   // the first render opens it, in its format
     Msg *m = msg_new(CMD_OPEN_DEVICE);
     if (!m) return AU_ERR_NO_MEMORY;
     msg_post(ap, m);
@@ -1543,21 +1644,23 @@ char **au_list_devices(int *count) {
     if (count) *count = 0;
     if (!count || !audio_player) return NULL;
 
-    const int n = SDL_GetNumAudioDevices(0);
-    if (n <= 0) return NULL;
-
-    char **devices = calloc((size_t)n, sizeof(char *));
-    if (!devices) return NULL;
-
-    for (int i = 0; i < n; i++) {
-        const char *name = SDL_GetAudioDeviceName(i, 0);
-        if (!name || !(devices[i] = strdup(name))) {
+    NameList l = {0};
+    if (audio_player->output->list_devices(name_list_add, &l) <= 0 || l.failed) {
+        free_device_list(l.names, l.n);
+        return NULL;
+    }
+    // Freed with free() (au_free_devices()), not av_free()
+    char **devices = calloc((size_t)l.n, sizeof(char *));
+    for (int i = 0; devices && i < l.n; i++) {
+        if (!(devices[i] = strdup(l.names[i]))) {
             for (int j = 0; j < i; j++) free(devices[j]);
             free(devices);
-            return NULL;
+            devices = NULL;
         }
     }
-    *count = n;
+    const int n = l.n;
+    free_device_list(l.names, l.n);
+    if (devices) *count = n;
     return devices;
 }
 
@@ -1571,12 +1674,12 @@ int au_get_device_name(char *buf, const size_t size) {
     AudioPlayer *ap = audio_player;
     if (!buf || !size) return AU_ERR_INVALID_ARGUMENT;
     if (!ap) return AU_ERR_NOT_INITIALIZED;
-    SDL_LockMutex(ap->format_mutex);
+    ffa_mutex_lock(ap->format_mutex);
     const char *name = ap->device_in_use ? ap->device_in_use : "";
     const size_t len = strlen(name);
     const int ret = len < size ? (int)len : AU_ERR_INVALID_ARGUMENT;
     if (len < size) memcpy(buf, name, len + 1);
-    SDL_UnlockMutex(ap->format_mutex);
+    ffa_mutex_unlock(ap->format_mutex);
     return ret;
 }
 
@@ -1660,13 +1763,13 @@ int au_set_speed(const double speed, const bool keep_pitch) {
     if (!isfinite(speed) || speed < 0.25 || speed > 4.0) return AU_ERR_INVALID_ARGUMENT;
     ffa_fetch_add(&ap->request_count, 1);
     // The workers pick the change up before their next decoded frame
-    SDL_LockMutex(ap->format_mutex);
+    ffa_mutex_lock(ap->format_mutex);
     if (ap->speed != speed || ap->keep_pitch != keep_pitch) {
         ap->speed = speed;
         ap->keep_pitch = keep_pitch;
         ap->speed_gen++;
     }
-    SDL_UnlockMutex(ap->format_mutex);
+    ffa_mutex_unlock(ap->format_mutex);
     return AU_OK;
 }
 
@@ -1696,12 +1799,12 @@ int au_validate_filters(const char *filters) {
     int rate = 48000;
     AVChannelLayout layout = AV_CHANNEL_LAYOUT_STEREO;
     if (ap) {
-        SDL_LockMutex(ap->format_mutex);
+        ffa_mutex_lock(ap->format_mutex);
         if (ap->output_ready) {
             rate = ap->audio_target.freq;
             av_channel_layout_copy(&layout, &ap->audio_target.ch_layout);
         }
-        SDL_UnlockMutex(ap->format_mutex);
+        ffa_mutex_unlock(ap->format_mutex);
     }
     FilterChain c = {0};
     const FfLocale saved = ff_c_locale_begin(); // parsed on the caller's thread
@@ -1776,9 +1879,9 @@ int au_set_replaygain(const AuReplayGainSettings *config) {
 // alone (docs/threading.md).
 static int32_t resolve_handle(AudioPlayer *ap, const int32_t handle) {
     if (handle != 0) return handle;
-    SDL_LockMutex(ap->status_mutex);
+    ffa_mutex_lock(ap->status_mutex);
     const int32_t h = ap->status.handle;
-    SDL_UnlockMutex(ap->status_mutex);
+    ffa_mutex_unlock(ap->status_mutex);
     return h;
 }
 
@@ -1788,10 +1891,10 @@ const AuMediaInfo *au_track_info(const int32_t handle) {
     if (!ap || handle < 0) return NULL;
     const int32_t h = resolve_handle(ap, handle);
     if (!h) return NULL;
-    SDL_LockMutex(ap->pub_mutex);
+    ffa_mutex_lock(ap->pub_mutex);
     const TrackPub *p = pub_find(ap, h);
     const AuMediaInfo *ref = p ? media_info_retain(p->info) : NULL;
-    SDL_UnlockMutex(ap->pub_mutex);
+    ffa_mutex_unlock(ap->pub_mutex);
     return ref;
 }
 
@@ -1802,11 +1905,11 @@ int au_track_gain_db(const int32_t handle, double *out_db) {
     if (handle < 0 || !out_db) return AU_ERR_INVALID_ARGUMENT;
     const int32_t h = resolve_handle(ap, handle);
     if (!h) return AU_ERR_NOTHING_TO_DO;
-    SDL_LockMutex(ap->pub_mutex);
+    ffa_mutex_lock(ap->pub_mutex);
     const TrackPub *p = pub_find(ap, h);
     const bool known = p && p->gain_known && p->info;
     if (known) *out_db = p->gain_db;
-    SDL_UnlockMutex(ap->pub_mutex);
+    ffa_mutex_unlock(ap->pub_mutex);
     return known ? AU_OK : AU_ERR_NOTHING_TO_DO;
 }
 
@@ -1908,6 +2011,7 @@ int au_set_muted(const bool muted) {
 int au_set_output_format(const int channels, const int sample_rate) {
     AudioPlayer *ap = audio_player;
     if (!ap) return AU_ERR_NOT_INITIALIZED;
+    if (ap->output == &output_app) return AU_ERR_UNSUPPORTED;   // the format comes with each render
     if (!valid_output_format(channels, sample_rate)) return AU_ERR_INVALID_ARGUMENT;
     return post_simple(CMD_SET_OUTPUT_FORMAT, channels, sample_rate, false);   // the rate travels in d
 }
@@ -1928,21 +2032,23 @@ int au_set_loop_count(const int count) {
 
 static StatusSnapshot read_status(AudioPlayer *ap) {
     CHAOS("read_status");
-    SDL_LockMutex(ap->status_mutex);
+    ffa_mutex_lock(ap->status_mutex);
     const StatusSnapshot s = ap->status;
-    SDL_UnlockMutex(ap->status_mutex);
+    ffa_mutex_unlock(ap->status_mutex);
     return s;
 }
 
-// The position as heard: the snapshot has the last sample handed to SDL, which plays a buffer or two later
+// The position as heard: the snapshot has the last sample rendered, whose block plays during the next period and is
+// heard `latency` later (SDL: one more period). Between renders the position moves on with the wall clock.
 static double audible_position(const StatusSnapshot *s) {
     if (!s->handle || s->position < 0) return -1;
     if (!s->advancing) return s->position;
     const double period = s->period;
-    const double now = (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
-    const double elapsed = FFMIN(FFMAX(now - s->callback_time, 0.0), period);
     const double speed = s->speed > 0 ? s->speed : 1.0;
-    return FFMAX(0.0, s->position + (elapsed - 2 * period) * speed);
+    if (!s->interpolate) return FFMAX(0.0, s->position - s->latency * speed);
+    const double now = ffa_now_seconds();
+    const double elapsed = FFMIN(FFMAX(now - s->callback_time, 0.0), period);
+    return FFMAX(0.0, s->position + (elapsed - period - s->latency) * speed);
 }
 
 void au_get_status(AuStatus *out) {
@@ -1965,27 +2071,27 @@ void au_get_status(AuStatus *out) {
     out->muted = ffa_load(&ap->muted) != 0;
     out->volume = atomic_get_float(&ap->volume);
     out->loop_count = ffa_load(&ap->loop_count);
-    SDL_LockMutex(ap->format_mutex);
+    ffa_mutex_lock(ap->format_mutex);
     out->speed = ap->speed;
     out->keep_pitch = ap->keep_pitch;
     if (ap->output_ready) {
         out->sample_rate = ap->audio_target.freq;
         out->channels = ap->audio_target.ch_layout.nb_channels;
     }
-    SDL_UnlockMutex(ap->format_mutex);
+    ffa_mutex_unlock(ap->format_mutex);
 }
 
 void au_wait_loop(void) {
     // au_shutdown() on another thread clears audio_player under the lifecycle lock before it frees the player, so a
     // player read under that lock is still alive
-    SDL_mutex *lock = lifecycle_mutex();
+    FfMutex *lock = lifecycle_mutex();
     for (;;) {
-        SDL_LockMutex(lock);
+        ffa_mutex_lock(lock);
         const AudioPlayer *ap = audio_player;
         const bool done = !ap || ffa_load(&ap->shutting_down);
-        SDL_UnlockMutex(lock);
+        ffa_mutex_unlock(lock);
         if (done) return;
-        SDL_Delay(10);
+        ffa_sleep_ms(10);
     }
 }
 
@@ -1996,7 +2102,7 @@ const char *au_result_string(const int result) {
         case AU_ERR_INVALID_ARGUMENT:    return "invalid argument";
         case AU_ERR_ALREADY_INITIALIZED: return "the player is already initialized";
         case AU_ERR_NO_MEMORY:           return "out of memory";
-        case AU_ERR_SDL:                 return "SDL error";
+        case AU_ERR_SDL:                 return "SDL or system error";
         case AU_ERR_DEVICE:              return "no output device could be opened";
         case AU_ERR_WRONG_THREAD:        return "not allowed on this thread";
         case AU_ERR_NOTHING_TO_DO:       return "nothing to do";

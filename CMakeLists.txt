@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ffAudio VERSION 4.2.0 LANGUAGES C)
+project(ffAudio VERSION 4.3.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -21,6 +21,18 @@ option(FFAUDIO_RELOCATABLE "Linux/macOS: look for dependencies next to libffaudi
 set(FFAUDIO_SANITIZER "" CACHE STRING "Sanitizer to build with: address, thread, undefined, none or empty")
 set(FFAUDIO_TEST_TIMEOUT 180 CACHE STRING "Seconds each playback test may take (chaos runs need more)")
 option(FFAUDIO_REQUIRE_TESTS "Fail the configure step when the playback tests can not be built (no ffmpeg or bash), as CI wants" OFF)
+# The audio device output: SDL3 (AUTO prefers it), SDL2, or none (OFF: only the application output, au_render(), and
+# no SDL at all)
+set(FFAUDIO_SDL "AUTO" CACHE STRING "Audio device output: AUTO (SDL3, else SDL2), 3, 2 or OFF (application output only)")
+set_property(CACHE FFAUDIO_SDL PROPERTY STRINGS AUTO 3 2 OFF)
+# Link SDL3 in statically, its symbols hidden: a private SDL (the release builds). An application that links SDL2 can
+# capture a shared SDL3's calls on Linux (SDL3's symbols are versioned, SDL2's are not).
+option(FFAUDIO_SDL_STATIC "Link SDL3 statically into libffaudio, with its symbols hidden (release builds)" OFF)
+# Audio fingerprints (au_fingerprint_analyze()) with Chromaprint (LGPL 2.1+); without it the functions say
+# AU_ERR_UNSUPPORTED. Note: a Chromaprint built with FFTW (GPL) makes the combination GPL; the release builds use
+# FFmpeg's FFT.
+set(FFAUDIO_CHROMAPRINT "AUTO" CACHE STRING "Audio fingerprints with Chromaprint: AUTO, ON or OFF")
+set_property(CACHE FFAUDIO_CHROMAPRINT PROPERTY STRINGS AUTO ON OFF)
 
 # Debug builds default to AddressSanitizer
 if(FFAUDIO_SANITIZER STREQUAL "" AND CMAKE_BUILD_TYPE MATCHES "Debug" AND NOT MSVC)
@@ -44,14 +56,64 @@ endif()
 #| Dependencies                                        |
 #+-----------------------------------------------------+
 
-find_package(SDL2 2.24 REQUIRED)   # SDL_GetDefaultAudioInfo()
-if(TARGET SDL2::SDL2)
-    set(FFAUDIO_SDL2 SDL2::SDL2)
-else()
-    set(FFAUDIO_SDL2 SDL2)
+set(FFAUDIO_SDL_USED "none")
+if(FFAUDIO_SDL STREQUAL "AUTO" OR FFAUDIO_SDL STREQUAL "3")
+    if(FFAUDIO_SDL STREQUAL "3")
+        find_package(SDL3 3.2 REQUIRED CONFIG)
+    else()
+        find_package(SDL3 3.2 QUIET CONFIG)
+    endif()
+    if(SDL3_FOUND)
+        if(FFAUDIO_SDL_STATIC)
+            if(NOT TARGET SDL3::SDL3-static)
+                message(FATAL_ERROR "ffaudio: FFAUDIO_SDL_STATIC needs SDL3's static library (SDL3::SDL3-static)")
+            endif()
+            set(FFAUDIO_SDL3 SDL3::SDL3-static)
+        else()
+            set(FFAUDIO_SDL3 SDL3::SDL3)
+        endif()
+        set(FFAUDIO_SDL_USED "SDL3")
+    endif()
 endif()
+if(FFAUDIO_SDL_USED STREQUAL "none" AND (FFAUDIO_SDL STREQUAL "AUTO" OR FFAUDIO_SDL STREQUAL "2"))
+    if(FFAUDIO_SDL STREQUAL "2")
+        find_package(SDL2 2.24 REQUIRED)   # SDL_GetDefaultAudioInfo()
+    else()
+        find_package(SDL2 2.24 QUIET)
+    endif()
+    if(SDL2_FOUND)
+        if(TARGET SDL2::SDL2)
+            set(FFAUDIO_SDL2 SDL2::SDL2)
+        else()
+            set(FFAUDIO_SDL2 SDL2)
+        endif()
+        set(FFAUDIO_SDL_USED "SDL2")
+    elseif(FFAUDIO_SDL STREQUAL "AUTO")
+        message(FATAL_ERROR "ffaudio: no SDL3 or SDL2 found for the audio device output; -DFFAUDIO_SDL=OFF builds "
+                "without it (the application output only)")
+    endif()
+elseif(NOT FFAUDIO_SDL MATCHES "^(AUTO|3|OFF)$")
+    message(FATAL_ERROR "ffaudio: FFAUDIO_SDL must be AUTO, 3, 2 or OFF")
+endif()
+if(FFAUDIO_SDL_STATIC AND NOT FFAUDIO_SDL_USED STREQUAL "SDL3")
+    message(FATAL_ERROR "ffaudio: FFAUDIO_SDL_STATIC is for SDL3")
+endif()
+message(STATUS "ffaudio: audio device output: ${FFAUDIO_SDL_USED}")
 
 find_package(PkgConfig REQUIRED)
+set(FFAUDIO_HAVE_CHROMAPRINT OFF)
+if(FFAUDIO_CHROMAPRINT STREQUAL "ON")
+    pkg_check_modules(CHROMAPRINT REQUIRED IMPORTED_TARGET libchromaprint>=1.4)
+    set(FFAUDIO_HAVE_CHROMAPRINT ON)
+elseif(FFAUDIO_CHROMAPRINT STREQUAL "AUTO")
+    pkg_check_modules(CHROMAPRINT QUIET IMPORTED_TARGET libchromaprint>=1.4)
+    if(CHROMAPRINT_FOUND)
+        set(FFAUDIO_HAVE_CHROMAPRINT ON)
+    endif()
+elseif(NOT FFAUDIO_CHROMAPRINT STREQUAL "OFF")
+    message(FATAL_ERROR "ffaudio: FFAUDIO_CHROMAPRINT must be AUTO, ON or OFF")
+endif()
+message(STATUS "ffaudio: audio fingerprints (Chromaprint): ${FFAUDIO_HAVE_CHROMAPRINT}")
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
         libavutil>=58
         libavcodec>=60
@@ -71,6 +133,22 @@ set(FFAUDIO_PUBLIC_HEADERS
         lib/ffaudio_playlist.h
         lib/ffaudio_meters.h
         lib/ffaudio_decoder.h)
+
+# Threads, locks and clocks (lib/threads.h): an object library, because the tests use them too and the shared library
+# does not export them. Debug, sanitizer and chaos builds check the locks (a relock or a foreign unlock aborts).
+if(WIN32)
+    add_library(ffaudio_threads OBJECT lib/threads_win32.c)
+else()
+    add_library(ffaudio_threads OBJECT lib/threads_posix.c)
+endif()
+set_target_properties(ffaudio_threads PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+target_compile_options(ffaudio_threads PRIVATE ${FFAUDIO_WARNINGS} ${SAN_FLAGS})
+if(CMAKE_BUILD_TYPE MATCHES "Debug" OR FFAUDIO_CHAOS OR (FFAUDIO_SANITIZER AND NOT FFAUDIO_SANITIZER STREQUAL "none"))
+    target_compile_definitions(ffaudio_threads PRIVATE FFAUDIO_CHECKED_LOCKS)
+endif()
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+endif()
 
 # Shared only (static builds were dropped in 4.0): one copy of the player's process-wide state, and FFmpeg and SDL
 # come along as the library's own dependencies
@@ -103,11 +181,15 @@ add_library(ffaudio SHARED
         lib/numbers.h
         lib/network.h
         lib/once.h
+        lib/threads.h
         lib/metadata.h
         lib/track.c
         lib/track.h
         lib/output.c
         lib/output.h
+        lib/mixer.c
+        lib/output_app.c
+        lib/fingerprint.c
         lib/filtergraph.c
         lib/filtergraph.h
         lib/packet_queue_utils.c
@@ -126,13 +208,38 @@ target_include_directories(ffaudio PUBLIC
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/ffaudio>)
 
 # The public headers include neither SDL nor FFmpeg, so consumers do not need their headers
-target_link_libraries(ffaudio PRIVATE ${FFAUDIO_SDL2} PkgConfig::FFMPEG)
+target_link_libraries(ffaudio PRIVATE PkgConfig::FFMPEG)
+if(FFAUDIO_HAVE_CHROMAPRINT)
+    target_link_libraries(ffaudio PRIVATE PkgConfig::CHROMAPRINT)
+    target_compile_definitions(ffaudio PRIVATE FFAUDIO_HAVE_CHROMAPRINT)
+endif()
+if(FFAUDIO_SDL_USED STREQUAL "SDL2")
+    target_sources(ffaudio PRIVATE lib/output_sdl2.c)
+    target_link_libraries(ffaudio PRIVATE ${FFAUDIO_SDL2})
+    target_compile_definitions(ffaudio PRIVATE FFAUDIO_HAVE_SDL2)
+elseif(FFAUDIO_SDL_USED STREQUAL "SDL3")
+    target_sources(ffaudio PRIVATE lib/output_sdl3.c)
+    target_link_libraries(ffaudio PRIVATE ${FFAUDIO_SDL3})
+    target_compile_definitions(ffaudio PRIVATE FFAUDIO_HAVE_SDL3)
+    if(FFAUDIO_SDL_STATIC)
+        # Its symbols stay inside libffaudio (scripts/dev/check_symbols.sh checks what is exported)
+        target_compile_definitions(ffaudio PRIVATE FFAUDIO_SDL3_STATIC)
+        if(APPLE)
+            # Only the API: SDL3 also has globals without its prefix (ConvertAudio, the yuv converters)
+            target_link_options(ffaudio PRIVATE "LINKER:-exported_symbol,_au_*")
+        else()
+            target_link_options(ffaudio PRIVATE "LINKER:--exclude-libs,ALL")
+        endif()
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(ffaudio PRIVATE ${CMAKE_DL_LIBS})   # dladdr(): do the SDL calls reach SDL3?
+    endif()
+endif()
 if(UNIX)
     target_link_libraries(ffaudio PRIVATE m)
 endif()
+target_sources(ffaudio PRIVATE $<TARGET_OBJECTS:ffaudio_threads>)
 if(NOT WIN32)
-    find_package(Threads REQUIRED)
-    target_link_libraries(ffaudio PRIVATE Threads::Threads) # pthread_once
+    target_link_libraries(ffaudio PRIVATE Threads::Threads)
 endif()
 
 target_compile_definitions(ffaudio PRIVATE FFAUDIO_BUILDING)
@@ -194,14 +301,13 @@ endif()
 
 function(ffaudio_test_exe name src)
     add_executable(${name} ${src})
-    # Tests use SDL directly for timing and synchronisation
-    target_link_libraries(${name} PRIVATE ffaudio ${FFAUDIO_SDL2})
+    # Tests use ffaudio's own threads and clocks (tests/tc_platform.h), compiled in: the library does not export them
+    target_sources(${name} PRIVATE $<TARGET_OBJECTS:ffaudio_threads>)
+    target_link_libraries(${name} PRIVATE ffaudio)
     if(UNIX)
-        target_link_libraries(${name} PRIVATE m)
+        target_link_libraries(${name} PRIVATE m Threads::Threads)
     endif()
     target_compile_options(${name} PRIVATE ${SAN_FLAGS})
-    # Plain main(): on Windows SDL.h would otherwise rename it and expect SDL2main to provide WinMain
-    target_compile_definitions(${name} PRIVATE SDL_MAIN_HANDLED)
     target_link_options(${name} PRIVATE ${SAN_FLAGS})
     set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 endfunction()
@@ -212,10 +318,19 @@ endif()
 if(FFAUDIO_BUILD_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Long-running soak test with memory sampling (Linux /proc and glibc's malloc); not part of CTest
     ffaudio_test_exe(soak tests/soak.c)
-    target_link_libraries(soak PRIVATE Threads::Threads)
 endif()
 if(FFAUDIO_BUILD_TOOLS)
     ffaudio_test_exe(loudness_scan tests/loudness_scan.c)
+    # The application output's example (readme): files to a WAV with au_render_offline()
+    ffaudio_test_exe(render_wav examples/render_wav.c)
+    # au_render() from the application's own SDL3 output (its own SDL, whatever ffaudio itself uses)
+    if(NOT TARGET SDL3::SDL3 AND NOT TARGET SDL3::SDL3-static)
+        find_package(SDL3 3.2 QUIET CONFIG)
+    endif()
+    if(TARGET SDL3::SDL3 OR TARGET SDL3::SDL3-static)
+        ffaudio_test_exe(render_sdl3 examples/render_sdl3.c)
+        target_link_libraries(render_sdl3 PRIVATE $<IF:$<TARGET_EXISTS:SDL3::SDL3>,SDL3::SDL3,SDL3::SDL3-static>)
+    endif()
 endif()
 
 if(FFAUDIO_BUILD_TESTS)
@@ -240,6 +355,8 @@ if(FFAUDIO_BUILD_TESTS)
     add_test(NAME test_filters COMMAND test_filters ${CMAKE_BINARY_DIR})
     ffaudio_test_exe(test_ring tests/test_ring.c)
     add_test(NAME test_ring COMMAND test_ring)
+    ffaudio_test_exe(test_threads tests/test_threads.c)
+    add_test(NAME test_threads COMMAND test_threads)
     # Renders a fixed playlist for before/after comparisons of the output; not a CTest (see the file)
     ffaudio_test_exe(golden_render tests/golden_render.c)
     # How late sleeping threads wake on this machine; CI prints it to compare runners (not a CTest)
@@ -288,10 +405,17 @@ if(FFAUDIO_BUILD_TESTS)
             # ~/Library/Application Support/ffaudio
             string(APPEND FFAUDIO_TEST_DATA_ENV ";HOME=${CMAKE_BINARY_DIR}/home")
         endif()
-        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder test_lyrics test_play_queue)
+        # FFAUDIO_TEST_BACKEND=application (set it in the environment) runs these on the application output; a build
+        # without SDL always does (tests/test_common.h)
+        set(FFAUDIO_TEST_BACKEND_ENV "")
+        if(FFAUDIO_SDL_USED STREQUAL "none")
+            set(FFAUDIO_TEST_BACKEND_ENV "FFAUDIO_TEST_BACKEND=application;")
+        endif()
+        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder test_lyrics test_play_queue test_render test_fingerprint)
             ffaudio_test_exe(${t} tests/${t}.c)
             add_test(NAME ${t} COMMAND ${t} ${FIXTURE_DIR})
-            if((t STREQUAL "test_network" OR t STREQUAL "test_decoder") AND WIN32)
+            if((t STREQUAL "test_network" OR t STREQUAL "test_decoder" OR t STREQUAL "test_render" OR
+                t STREQUAL "test_fingerprint") AND WIN32)
                 target_link_libraries(${t} PRIVATE ws2_32)   # the test's HTTP server
             endif()
             if(t STREQUAL "test_metadata")
@@ -306,8 +430,34 @@ if(FFAUDIO_BUILD_TESTS)
             set_tests_properties(${t} PROPERTIES
                     FIXTURES_REQUIRED fixtures
                     TIMEOUT ${timeout}
-                    ENVIRONMENT "SDL_AUDIODRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};ASAN_OPTIONS=detect_leaks=1:abort_on_error=1;TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
+                    ENVIRONMENT "${FFAUDIO_TEST_BACKEND_ENV}SDL_AUDIODRIVER=dummy;SDL_AUDIO_DRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};ASAN_OPTIONS=detect_leaks=1:abort_on_error=1;TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
         endforeach()
+
+        if(FFAUDIO_BUILD_TOOLS)
+            add_test(NAME example_render_wav
+                    COMMAND render_wav ${CMAKE_BINARY_DIR}/render_wav_test.wav ${FIXTURE_DIR}/long_6s.flac
+                    ${FIXTURE_DIR}/long_6s.flac)
+            # Two 6 s files with the example's 2 s crossfade
+            set_tests_properties(example_render_wav PROPERTIES FIXTURES_REQUIRED fixtures TIMEOUT 60
+                    PASS_REGULAR_EXPRESSION "render_wav_test.wav: 10\\.00 s")
+        endif()
+
+        # The application's SDL events stay in SDL's queue: only where the application can share ffaudio's SDL
+        if(FFAUDIO_SDL_USED STREQUAL "SDL2" OR (FFAUDIO_SDL_USED STREQUAL "SDL3" AND NOT FFAUDIO_SDL_STATIC))
+            ffaudio_test_exe(test_sdl_events tests/test_sdl_events.c)
+            if(FFAUDIO_SDL_USED STREQUAL "SDL3")
+                target_link_libraries(test_sdl_events PRIVATE ${FFAUDIO_SDL3})
+                target_compile_definitions(test_sdl_events PRIVATE FFAUDIO_TEST_SDL3)
+            else()
+                target_link_libraries(test_sdl_events PRIVATE ${FFAUDIO_SDL2})
+            endif()
+            target_compile_definitions(test_sdl_events PRIVATE SDL_MAIN_HANDLED)   # plain main() on Windows
+            add_test(NAME test_sdl_events COMMAND test_sdl_events ${FIXTURE_DIR})
+            set_tests_properties(test_sdl_events PROPERTIES
+                    FIXTURES_REQUIRED fixtures
+                    TIMEOUT ${FFAUDIO_TEST_TIMEOUT}
+                    ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_AUDIO_DRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};ASAN_OPTIONS=detect_leaks=1:abort_on_error=1;TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
+        endif()
 
         # The bindings (Python: bindings/python and the player in player/; C#: bindings/csharp), with the library just
         # built. Not with a sanitizer: an instrumented library can not be loaded into a runtime that is not.
@@ -329,11 +479,16 @@ if(FFAUDIO_BUILD_TESTS)
                 message(STATUS "ffaudio: no .NET 8 or 10 runtime, the C# bindings' tests are left out")
             endif()
         endif()
-        if((Python3_FOUND OR FFAUDIO_DOTNET_TFM) AND (FFAUDIO_SANITIZER STREQUAL "" OR FFAUDIO_SANITIZER STREQUAL "none"))
+        # (Not without SDL: they play through the device output)
+        set(FFAUDIO_BINDINGS_TESTS OFF)
+        if(NOT FFAUDIO_SDL_USED STREQUAL "none" AND (FFAUDIO_SANITIZER STREQUAL "" OR FFAUDIO_SANITIZER STREQUAL "none"))
+            set(FFAUDIO_BINDINGS_TESTS ON)
+        endif()
+        if((Python3_FOUND OR FFAUDIO_DOTNET_TFM) AND FFAUDIO_BINDINGS_TESTS)
             # Prints every struct's layout as the C compiler sees it, for the bindings' layout tests
             add_executable(ffaudio_layout bindings/python/tests/layout.c)
             target_include_directories(ffaudio_layout PRIVATE lib)
-            set(FFAUDIO_BINDINGS_ENV "FFAUDIO_LIBRARY=$<TARGET_FILE:ffaudio>;FFAUDIO_FIXTURES=${FIXTURE_DIR};SDL_AUDIODRIVER=dummy;${FFAUDIO_TEST_DATA_ENV}")
+            set(FFAUDIO_BINDINGS_ENV "FFAUDIO_LIBRARY=$<TARGET_FILE:ffaudio>;FFAUDIO_FIXTURES=${FIXTURE_DIR};SDL_AUDIODRIVER=dummy;SDL_AUDIO_DRIVER=dummy;${FFAUDIO_TEST_DATA_ENV}")
             if(FFAUDIO_DOTNET_TFM)
                 # The tests build into the build tree (--artifacts-path); the first run restores xunit from nuget.org
                 add_test(NAME csharp_bindings
@@ -343,7 +498,7 @@ if(FFAUDIO_BUILD_TESTS)
                         ENVIRONMENT "${FFAUDIO_BINDINGS_ENV};FFAUDIO_LAYOUT=$<TARGET_FILE:ffaudio_layout>;FFAUDIO_SYMBOLS=${CMAKE_CURRENT_SOURCE_DIR}/abi/ffaudio.symbols;DOTNET_NOLOGO=1;DOTNET_CLI_TELEMETRY_OPTOUT=1")
             endif()
         endif()
-        if(Python3_FOUND AND (FFAUDIO_SANITIZER STREQUAL "" OR FFAUDIO_SANITIZER STREQUAL "none"))
+        if(Python3_FOUND AND FFAUDIO_BINDINGS_TESTS)
             set(FFAUDIO_PYTHON_ENV "${FFAUDIO_BINDINGS_ENV};PYTHONDONTWRITEBYTECODE=1")
             if(APPLE)
                 # HOME is redirected for the tests (the ReplayGain cache above), and Python finds `pip install --user`
@@ -373,13 +528,17 @@ if(FFAUDIO_BUILD_TESTS)
         if(FFAUDIO_CHAOS)
             # Races of docs/threading.md pinned down: a delay forced at the chaos point that opens each one's window
             ffaudio_test_exe(test_races tests/test_races.c)
+            if(WIN32)
+                target_link_libraries(test_races PRIVATE ws2_32)   # the test's HTTP server
+            endif()
             set(FFAUDIO_RACES
                     "registration@registration@create_track: worker started=100000"
                     "failed_track_mixer_first@failed_track@eos stored, failure not posted=200000"
-                    "failed_track_failure_first@failed_track@sdl_audio_callback=20000"
+                    "failed_track_failure_first@failed_track@mixer_render=20000"
                     "pause_after_queue@pause_after_queue@cmd_set_next=100000"
                     "play_then_queue@play_then_queue@au_queue=20000|ensure_device=200000"
-                "opened_before_started@opened_before_started@control_thread woke=300000")
+                "opened_before_started@opened_before_started@control_thread woke=300000"
+                "stop_during_open@stop_during_open@track_thread: opened, queue not started=500000")
             foreach(race ${FFAUDIO_RACES})
                 string(REPLACE "@" ";" parts "${race}")
                 list(GET parts 0 name)
@@ -389,7 +548,7 @@ if(FFAUDIO_BUILD_TESTS)
                 set_tests_properties(race_${name} PROPERTIES
                         FIXTURES_REQUIRED fixtures
                         TIMEOUT ${FFAUDIO_TEST_TIMEOUT}
-                        ENVIRONMENT "SDL_AUDIODRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};FFAUDIO_CHAOS_AT=${point};TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
+                        ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_AUDIO_DRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};FFAUDIO_CHAOS_AT=${point};TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
             endforeach()
         endif()
     endif()

@@ -226,6 +226,16 @@ internal unsafe struct AuWaveform
     public float* rms;
 }
 
+internal unsafe struct AuFingerprint
+{
+    public byte* text;
+    public double duration;
+    public double seconds;
+    public int algorithm;
+    public int count;
+    public uint* raw;
+}
+
 internal unsafe struct AuLyricsLine
 {
     public double time;

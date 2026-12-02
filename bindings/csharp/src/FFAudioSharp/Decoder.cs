@@ -163,3 +163,101 @@ public sealed record Waveform(double Duration, double SecondsPerPoint, float[] M
         catch { return 0; }   // an exception cancels; it must not unwind into native code
     }
 }
+
+/// <summary>
+/// A recording's audio fingerprint (Chromaprint, the one AcoustID uses). <see cref="Text"/> and <see cref="Duration"/>
+/// are what AcoustID's lookup takes
+/// (<c>https://api.acoustid.org/v2/lookup?client=&lt;key&gt;&amp;meta=recordings&amp;duration=&lt;round(Duration)&gt;&amp;fingerprint=&lt;Text&gt;</c>);
+/// <see cref="Compare"/> finds the same recording in two files locally. Dispose it (or let the finalizer free it).
+/// </summary>
+public sealed unsafe class Fingerprint : IDisposable
+{
+    /// <summary>What AcoustID fingerprints (fpcalc's default): the first two minutes.</summary>
+    public const double AcoustIdSeconds = 120.0;
+
+    private AuFingerprint* _fp;
+
+    /// <summary>Compressed, base64 (URL-safe): AcoustID's <c>fingerprint</c>.</summary>
+    public string Text { get; }
+    /// <summary>Seconds in the file (or range); -1 when unknown. AcoustID's <c>duration</c>.</summary>
+    public double Duration { get; }
+    /// <summary>Seconds of audio the fingerprint covers.</summary>
+    public double Seconds { get; }
+    /// <summary>Chromaprint's algorithm number.</summary>
+    public int Algorithm { get; }
+    /// <summary>The raw hashes, one per ~0.124 s.</summary>
+    public uint[] Raw { get; }
+
+    private Fingerprint(AuFingerprint* fp)
+    {
+        _fp = fp;
+        Text = Util.Str(fp->text);
+        Duration = fp->duration;
+        Seconds = fp->seconds;
+        Algorithm = fp->algorithm;
+        Raw = new ReadOnlySpan<uint>(fp->raw, fp->count).ToArray();
+    }
+
+    /// <summary>
+    /// The fingerprint of the first <paramref name="maxSeconds"/> of a file or URL (0 = all of it). Blocks for the decode:
+    /// call it from a worker thread. <paramref name="progress"/> gets 0..1; false cancels.
+    /// </summary>
+    /// <exception cref="FFAudioException">As <see cref="Decoder"/>; Cancelled; File when the audio is too short;
+    /// Unsupported without Chromaprint.</exception>
+    public static Fingerprint Analyze(string path, double maxSeconds = AcoustIdSeconds, DecodeOptions? options = null,
+                                      Func<double, bool>? progress = null)
+    {
+        var o = DecodeOptions.Build(options);
+        var handle = progress != null ? GCHandle.Alloc(progress) : default;
+        try
+        {
+            int error;
+            var fn = progress != null ? (delegate* unmanaged[Cdecl]<double, void*, byte>)&Call : null;
+            var fp = Lib.au_fingerprint_analyze(path, o, maxSeconds, fn, progress != null ? (void*)GCHandle.ToIntPtr(handle) : null, &error);
+            if (fp == null) throw new FFAudioException((ResultCode)error, path);
+            return new Fingerprint(fp);
+        }
+        finally
+        {
+            if (o != 0) Lib.au_decode_options_free(o);
+            if (handle.IsAllocated) handle.Free();
+        }
+    }
+
+    /// <summary>
+    /// How alike two fingerprints are: the share of matching bits (0..1; about 0.5 unrelated, 0.9 or more the same
+    /// recording) where <paramref name="other"/> matches best, shifted by up to <paramref name="maxOffsetSeconds"/>;
+    /// the offset is positive when the same audio comes later in <paramref name="other"/>.
+    /// </summary>
+    public (double Score, double OffsetSeconds) Compare(Fingerprint other, double maxOffsetSeconds = 10.0)
+    {
+        ObjectDisposedException.ThrowIf(_fp == null || other._fp == null, this);
+        double score, offset;
+        Util.Check(Lib.au_fingerprint_compare(_fp, other._fp, maxOffsetSeconds, &score, &offset), "fingerprint compare");
+        GC.KeepAlive(other);
+        return (score, offset);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static byte Call(double fraction, void* user)
+    {
+        try { return Util.B(((Func<double, bool>)GCHandle.FromIntPtr((nint)user).Target!)(fraction)); }
+        catch { return 0; }   // an exception cancels; it must not unwind into native code
+    }
+
+    private void Free()
+    {
+        var fp = _fp;
+        _fp = null;
+        if (fp != null) Lib.au_fingerprint_release(fp);
+    }
+
+    /// <summary>Frees the fingerprint.</summary>
+    public void Dispose()
+    {
+        Free();
+        GC.SuppressFinalize(this);
+    }
+
+    ~Fingerprint() => Free();
+}

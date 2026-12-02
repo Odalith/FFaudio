@@ -4,7 +4,7 @@
 options object per track, `int` results everywhere, fixed-size events): [docs/migrating-3-to-4.md](docs/migrating-3-to-4.md)
 lists every change, [docs/migrating-2-to-3.md](docs/migrating-2-to-3.md) maps 2.x to 3.0.
 
-### FFaudio is a music playback library for C99, built on FFmpeg & SDL2.
+### FFaudio is a music playback library for C99, built on FFmpeg, playing through SDL3 or into your own audio output.
 It started as a heavily modified FFplay, so credit for the original design goes to the FFmpeg team and contributors.
 The goal: a full-featured, high-quality player engine that covers ~98% of music playback needs.
 
@@ -36,6 +36,12 @@ The goal: a full-featured, high-quality player engine that covers ~98% of music 
   order; you play the entries, gaplessly, as before
 - **Decoded audio and waveforms**: any file or URL as float samples in the format you ask for, without the player
   (export, transcoding, another audio engine), with exact ranges and seeks; and waveform data for seek bars
+- **Your own audio output** (4.3): instead of a device, the application takes the finished mix with `au_render()`
+  from its audio callback (real time, never waits) or `au_render_offline()` (as fast as decoding goes, the same
+  output every run), with gapless, crossfades, ReplayGain, filters and meters: for game engines, DAW plugins, other
+  audio stacks, and exports
+- **Audio fingerprints** (4.3): Chromaprint fingerprints of files and streams, as AcoustID's lookup takes them (the
+  same as `fpcalc`), and a local comparison that finds the same recording in two files (duplicates, other rips)
 - **Lyrics**: `.lrc` files next to a track and lyrics tags, synced (LRC times) or plain
 - **Level meters and spectrum**: peak and RMS per channel and an FFT spectrum of what is being heard, for VU meters
   and visualizers, read from any thread without ever holding up the audio
@@ -46,7 +52,7 @@ The goal: a full-featured, high-quality player engine that covers ~98% of music 
 - Playback speed 0.25x to 4x, keeping the pitch or tape-style, changeable while playing without gaps
 - Events for track open/start/end, prepare-next, restarts (seek/loop), duration, buffering, "now playing", device
   changes and logs: to a callback, or queued for polling on the application's own thread
-- Follows the system default device, or uses a chosen one and falls back to the default if it disappears;
+- Follows the system default device (SDL3, or SDL2 as a build option), or uses a chosen one and falls back to the default if it disappears;
   `AU_EVENT_DEVICES_CHANGED` reports outputs that are plugged in or removed
 - Surround files up to 7.1 play on multichannel outputs with SDL's speaker order, or are mixed down at full level
   (like mpv), normalized (never clips), or with your own filters (e.g. `sofalizer` for headphones); mono and stereo
@@ -61,17 +67,20 @@ The goal: a full-featured, high-quality player engine that covers ~98% of music 
 [Releases](https://github.com/Odalith/ffAudio/releases) have ready-built archives for Linux (x86_64, and arm64 since
 4.2; glibc 2.39+), Windows x86_64 (MinGW/UCRT) and macOS (x86_64 for macOS 10.15+, arm64 for macOS 11+). Each contains ffaudio, an LGPL build of
 FFmpeg trimmed for audio playback (every audio decoder, demuxer and audio filter, and http/https for streams; no
-encoders or video) and soxr (and bs2b on Linux and Windows), with headers, pkg-config and CMake files
-(`find_package(ffaudio)`). The Windows and macOS archives also have SDL2; on Linux SDL2 comes from the system. The
-FFmpeg and soxr sources are attached to each release, and `scripts/build-deps.sh` rebuilds them.
+encoders or video), soxr, Chromaprint (from 4.3) and bs2b, with headers, pkg-config and CMake files
+(`find_package(ffaudio)`). SDL 3 is linked into libffaudio (from 4.3; audio only, none of its symbols exported), so
+nothing else is needed from the system, on Linux too; an application that uses SDL itself keeps its own, separate
+copy. The FFmpeg, soxr, Chromaprint and SDL sources are attached to each release, and `scripts/build-deps.sh` rebuilds
+them.
 
 macOS: the arm64 archive is built and tested on GitHub's Apple silicon runners, not yet on a real Mac. The libraries
 are not notarized, so after a download macOS may refuse to load them until the quarantine flag is removed:
 `xattr -dr com.apple.quarantine ffaudio-<version>-macos-<arch>`.
 
 ## Building
-Requires CMake ≥ 3.20, GCC or Clang (MinGW on Windows), SDL2 ≥ 2.24 and FFmpeg ≥ 6.0 (libavcodec, libavformat,
-libavfilter, libswresample, libavutil) with pkg-config. ffaudio is a shared library only. Applications may use any
+Requires CMake ≥ 3.20, GCC or Clang (MinGW on Windows) and FFmpeg ≥ 6.0 (libavcodec, libavformat, libavfilter,
+libswresample, libavutil) with pkg-config; for the device output SDL ≥ 3.2 (or SDL2 ≥ 2.24); for fingerprints
+Chromaprint ≥ 1.4. ffaudio is a shared library only. Applications may use any
 compiler, MSVC included: the headers are plain C, also valid C++.
 
 ```sh
@@ -85,6 +94,17 @@ Options: `-DFFAUDIO_SANITIZER=address|thread|undefined`, `-DFFAUDIO_BUILD_TESTS=
 (manual player, loudness_scan, soak), `-DFFAUDIO_INSTALL=OFF`, `-DFFAUDIO_RELOCATABLE=ON` (Linux/macOS: find bundled
 libraries next to libffaudio, for archives like the release ones). Tests, tools and install rules are on by default
 only when ffaudio is the top-level project.
+
+Output and optional parts:
+- `-DFFAUDIO_SDL=AUTO|3|2|OFF`: the device output. AUTO takes SDL3 if found, else SDL2. OFF builds without SDL: only
+  the application output (`au_render()`) then, and `au_init()` says `AU_ERR_UNSUPPORTED` unless `AU_HINT_OUTPUT` is
+  "application".
+- `-DFFAUDIO_SDL_STATIC=ON`: link a static SDL3 (`SDL3::SDL3-static`) into libffaudio with its symbols hidden, as the
+  release builds do (`scripts/build-sdl3.sh` builds one with audio and events only). A shared SDL3 works too; on
+  Linux `au_init()` then checks that SDL's functions resolve to libSDL3, as an application linking SDL2 could
+  capture them.
+- `-DFFAUDIO_CHROMAPRINT=AUTO|ON|OFF`: audio fingerprints (pkg-config `libchromaprint`); without it
+  `au_fingerprint_analyze()` returns `AU_ERR_UNSUPPORTED`.
 
 Consumers: `pkg-config --cflags --libs ffaudio`, or `find_package(ffaudio)` and link `ffaudio::ffaudio`; a project
 that builds ffaudio with `add_subdirectory()` links the same `ffaudio::ffaudio`.
@@ -517,7 +537,7 @@ ffaudio, so values measured once are there in every later run.
 | Linux / BSD | `$XDG_DATA_HOME/ffaudio/replaygain.cache` (default `~/.local/share/ffaudio/replaygain.cache`) |
 | macOS | `~/Library/Application Support/ffaudio/replaygain.cache` |
 | Windows | `%LOCALAPPDATA%\ffaudio\replaygain.cache` |
-| Android, iOS, others | `SDL_GetPrefPath("ffaudio", "ffaudio")` + `replaygain.cache` |
+| Others (Android, iOS) | none: memory only, unless `au_gain_cache_set_file()` names a file (since 4.3) |
 
 `au_gain_cache_set_file()` selects another file (or `""` for memory only). Every change is appended to the file
 right away as one line, so nothing is lost if the program crashes; it is read on first use and compacted when it has
@@ -616,6 +636,27 @@ decode options have their own filters). Encoder delay and padding are removed, s
 out in one format. The waveform is the lowest and highest sample and the RMS level of equal slices of a file, over
 all channels (1 channel in the options gives the mono mix's); a range in the options gives a cue track's.
 
+### Audio fingerprints
+`au_fingerprint_analyze()` (in `ffaudio_decoder.h`, since 4.3) makes the Chromaprint fingerprint of a file or URL,
+the same one Chromaprint's `fpcalc` makes and AcoustID looks up. By default it covers the first two minutes
+(`AU_FINGERPRINT_ACOUSTID_SECONDS`, what AcoustID expects); 0 takes the whole file, and a range in the decode options
+gives a cue track's:
+```c
+const AuFingerprint *fp = au_fingerprint_analyze("/music/song.flac", NULL, AU_FINGERPRINT_ACOUSTID_SECONDS,
+                                                 NULL, NULL, NULL);
+// AcoustID (needs your application's client key; ffaudio makes no requests itself):
+// https://api.acoustid.org/v2/lookup?client=<key>&meta=recordings&duration=<round(fp->duration)>&fingerprint=<fp->text>
+
+double score, offset;   // two files of the same recording? (the raw hashes, compared locally)
+if (au_fingerprint_compare(fp, other, 10.0, &score, &offset) == AU_OK && score > 0.9)
+    printf("same recording, %+.1f s apart\n", offset);
+au_fingerprint_release(fp);
+```
+The score is the share of matching bits where the two line up best, shifted by up to the given seconds: about 0.5
+for unrelated audio, 0.9 and more for the same recording, also at another sample rate or bit rate. Like the waveform,
+it decodes the whole range on the calling thread: call it from a worker thread (it may run on several at once),
+with a progress callback that can cancel.
+
 ### 7. Surround files and the output format
 By default the output uses the device's own channel count and sample rate. Files with more channels than the
 output are mixed down; files with fewer are spread onto the matching speakers.
@@ -641,6 +682,33 @@ au_set_upmix(AU_UPMIX_SURROUND, NULL);          // FFmpeg's surround filter: cen
 au_set_upmix(AU_UPMIX_CUSTOM, "surround=lfe=0"); // or your own filters (a pan matrix, other surround options)
 au_set_upmix(AU_UPMIX_NONE, NULL);              // back to the default
 ```
+
+### Rendering into your own audio output
+With the hint `AU_HINT_OUTPUT` set to "application" before `au_init()`, ffaudio opens no device: the application takes
+the finished mix, as interleaved float in the format of each call (the first call opens the output in it, another
+format switches to it):
+```c
+au_set_hint(AU_HINT_OUTPUT, "application");
+au_init("My Game", NULL, NULL);
+au_play("/music/song.flac", NULL);
+
+// Real time, from the application's audio callback: returns at once, never waits for decoding or I/O
+void audio_callback(float *out, int frames) {
+    au_render(out, frames, 2, 48000);   // silence for what is not decoded yet, as a device underrun would be
+}
+au_set_render_latency(0.040);           // the application's own buffering, so positions and meters match what is heard
+
+// Or as fast as decoding goes (exports, processing): waits for decoding instead of rendering silence
+float buf[4096 * 2];
+int n;
+while ((n = au_render_offline(buf, 4096, 2, 44100)) > 0) write_out(buf, n);   // 0 when the queue has played out
+```
+Everything the player does is in the mix: gapless joins, crossfades, ReplayGain, filters, speed, volume, the meters,
+events. `au_render_offline()` first lets the control thread handle every earlier command (and what callbacks did in
+reply, such as an `au_queue()` on `AU_EVENT_PREPARE_NEXT`), so the same commands give the same output, sample for
+sample, whatever the buffer sizes. `examples/render_wav.c` exports a queue to a WAV file this way, and the Python
+bindings' `examples/export_wav.py` does the same. One thread renders at a time; the device functions
+(`au_set_device()`, `au_set_output_format()`) return `AU_ERR_UNSUPPORTED` in this mode.
 
 ### 8. Shut down
 ```c
@@ -688,7 +756,7 @@ file / stream
   → the track's filters                    au_play_options_set_filters(), au_set_track_filters()
   → global filters                         au_set_filters(): the ffaudio_filters.h helpers (EQ, limiter, ...)
   → ring buffer                            about 0.5 s per track, filled by the track's own thread
-── mixer (the SDL audio callback) ──────
+── mixer (the device's audio callback, or au_render()) ──
   → ReplayGain gain                        au_set_replaygain(), au_play_options_set_replaygain(), the cache
                                            (prevent_clipping lowers it so the tagged peak stays at full scale)
   → fades and crossfades                   au_set_crossfade(), au_play_options_set_fade_in()
@@ -698,6 +766,7 @@ file / stream
   → volume, mute                           au_set_volume() (0..2), au_set_muted(); 10 ms ramps
   → clamp to full scale, dither            to the device's sample format (TPDF dither for integer formats)
   → SDL → output device                    au_set_device(); SDL converts if the device differs
+    (or the application, au_render*())     in the format of each call
 ```
 
 So:
@@ -721,6 +790,11 @@ So:
 - `AU_EVENT_TRACK_ENDED` comes exactly once for every handle returned by `au_play()` / `au_queue()`.
 - Custom fade curves (`AuFadeCurveFn`) are sampled on the control thread when the fade is set up, never on the
   audio callback.
+- With the application output, the thread that calls `au_render()` is the audio thread: the mixer runs there, under
+  the same real-time rules (no waits, allocations or I/O). `au_render()` may be called from a real-time callback;
+  `au_render_offline()` waits for decoding and for the control thread, so not from `on_event`.
+- ffaudio's threads are its own (POSIX threads, or Windows' threads), not SDL's: SDL's thread hints do not apply to
+  them. ffaudio's own mutexes are not recursive.
 - Moving from 3.x: [docs/migrating-3-to-4.md](docs/migrating-3-to-4.md) lists every change of 4.0.
 - Moving from 2.x: [docs/migrating-2-to-3.md](docs/migrating-2-to-3.md) has the full list of renamed and replaced
   functions (then the 3-to-4 list).
@@ -785,15 +859,20 @@ one thread.
             mixer slots (current / next / outgoing) ◀── lock-free ring of float frames (~0.5 s per track)
                   │
                   ▼
-            SDL audio callback: gapless handover, crossfades, gain ramps, dither → device
+            mixer (SDL3/SDL2 callback, or au_render()): gapless handover, crossfades, gain ramps, dither
 ```
 - `lib/ffaudio.c`: public API and the control thread; the only place tracks are created, moved and freed. What
   other threads may read about a track (its info, its gain) is published there, so no call waits.
 - `lib/events.c`: the event queue behind `au_poll_event()`.
 - `lib/track.c`: the per-track worker (and a reader thread for network streams), filter graphs, and the
   non-blocking `track_pull()`.
-- `lib/output.c`: device handling and the mixer (SDL callback). It never blocks, allocates or frees; it only posts the
-  control thread's semaphore (which never blocks) when it has an event for it.
+- `lib/mixer.c`: the mixer, run by the output's callback or `au_render()`. It never blocks, allocates or frees; it
+  only posts the control thread's semaphore (which never blocks) when it has an event for it.
+- `lib/output.c` and `lib/output.h`: the output backends' table, and the backends: `output_sdl3.c`,
+  `output_sdl2.c` and `output_app.c` (`au_render()`, `au_render_offline()`).
+- `lib/threads.h`, `threads_posix.c`, `threads_win32.c`: the thread layer (mutexes, conditions, semaphores, threads,
+  clocks).
+- `lib/fingerprint.c`: Chromaprint fingerprints on the decoder helper.
 - `lib/sample_ring.c`: the lock-free ring between a track's decoder and the mixer.
 - `lib/filtergraph.c`: the convert graph (decoder format → output format) and the user graph (filters).
 - `lib/filters.c`: the filter-string builder (`ffaudio_filters.h`).
@@ -801,8 +880,10 @@ one thread.
   FFplay.
 
 ## Testing
-`ctest` runs headless suites with SDL's dummy and disk drivers:
+`ctest` runs headless suites with SDL's dummy and disk drivers (`FFAUDIO_TEST_BACKEND=application` runs them on the
+application output instead, rendered in real time by a test thread; device-only tests skip):
 - `test_filters`: filter-string builder, also under a comma-decimal locale
+- `test_threads`: the thread layer (locks, timed waits, semaphores, clocks)
 - `test_ring`: the lock-free sample ring, on one thread and with a producer and a consumer thread
 - `test_basic`: formats, broken files, queueing, pause, seek, stop, looping
 - `test_lifecycle`: calls before init, shutdown while playing, re-initialization, the status snapshot, events by
@@ -822,14 +903,18 @@ one thread.
   protocol whitelists, live streams, stalls and reconnects, ICY and Ogg titles, playlists over HTTP, measuring
 - `test_playlist`: M3U/M3U8/PLS parsing, paths and URLs resolved against the playlist, HLS, legacy encodings
 - `test_cue`: cue sheets, embedded sheets and chapters
+- `test_render`: the application output: format switches, real time never blocking (with a stalled stream),
+  offline output that is the same every run, gapless, seeks, crossfades, latency
+- `test_fingerprint`: fingerprints of generated signals at two rates, shifted and unrelated ones, ranges, cancelling,
+  threads, and agreement with `fpcalc` when it is installed
 - `test_races` (chaos builds only): one test per race in docs/threading.md's history, each forcing its delay
 
 `golden_render <fixture-dir> <out.f32> [reference.f32]` (not a CTest) renders a fixed queue of tracks
 without anything depending on timing, so a render from before a change can be compared with one after it.
 
 `scripts/dev/` has the development workflow:
-- `build_all.sh` builds release, ASan, TSan and chaos trees.
-- `run_all.sh` runs every suite against a given SDL2 build and the system's SDL.
+- `build_all.sh` builds release, ASan, TSan and chaos trees, an SDL2 tree and one without SDL (`app`).
+- `run_all.sh` runs every suite: the SDL3 trees on the system's SDL3, the SDL2 tree against a given SDL2 build.
 - `chaos_campaign.sh` runs the suites under chaos delays (see docs/threading.md).
 - `golden.sh <git-ref>` compares the golden render with that of an earlier version.
 - `rt_lint.sh` checks the audio callback's code against the real-time rules.
@@ -890,7 +975,8 @@ how the event-order bug above was found.
   keys, lock screen and taskbar, headset buttons
 - [ ] Bit-perfect / exclusive output (WASAPI exclusive, Core Audio integer and hog mode, ALSA `hw:`), with native
   backends; native DSD (DoP) after that
-- [ ] Audio fingerprints (Chromaprint, LGPL) for identifying tracks with AcoustID / MusicBrainz
+- [x] Audio fingerprints (Chromaprint, LGPL) for identifying tracks with AcoustID / MusicBrainz, and finding
+  duplicates locally (4.3). The AcoustID request is the application's
 - [x] Level meters and spectrum
 - [x] Measure R128 / ReplayGain values for files (loudness analysis; read only)
 - [x] Playback speed (tempo with and without pitch change)
@@ -900,9 +986,10 @@ how the event-order bug above was found.
 - [x] Device added/removed notifications for the application
 - [x] Decoded audio for the application: the decoder helper, a file or stream to float samples in the format asked
   for, without the player (4.2)
-- [ ] The player rendering into the application's own audio output (`au_render()` from its audio thread instead of
-  SDL's callback, with gapless, crossfades, ReplayGain, filters and meters; also faster than real time, offline)
-- [ ] SDL3 port, or native audio backends instead of SDL
+- [x] The player rendering into the application's own audio output (`au_render()` from its audio thread instead of
+  SDL's callback, with gapless, crossfades, ReplayGain, filters and meters; also faster than real time, offline; 4.3)
+- [x] SDL3 port, linked into the release builds (4.3); SDL2 stays a build option
+- [ ] Native audio backends instead of SDL (the output backends' table leaves room for them)
 - [x] Release binaries for Linux, Windows and macOS (Intel and Apple silicon)
 - [x] Linux arm64 release archives and NuGet runtime (4.2)
 - [x] Test macOS (Intel on real hardware; Apple silicon in CI only so far)

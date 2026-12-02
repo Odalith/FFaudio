@@ -31,6 +31,7 @@
 #include "numbers.h"
 #include "loudness.h"
 #include "network.h"
+#include "libavutil/cpu.h"
 #include "chaos.h"
 
 #define MAX_WORKERS 16
@@ -47,7 +48,7 @@ typedef struct Job {
 } Job;
 
 typedef struct Worker {
-    SDL_Thread *thread;
+    FfThread *thread;
     Job *job;                   // being measured
     FfAtomic cancel;        // 1 = stop the current job (read without the lock while measuring)
     bool exited;                // the thread left (no longer wanted): joining it does not wait, then the slot is free
@@ -57,8 +58,8 @@ typedef struct Worker {
 static _Thread_local bool on_scan_worker = false;
 
 // Guarded by lock
-static SDL_mutex *lock = NULL;
-static SDL_cond *wake = NULL;
+static FfMutex *lock = NULL;
+static FfCond *wake = NULL;
 static FfOnce init_once = FF_ONCE_INIT;
 static Job *head = NULL, *tail = NULL;
 static Worker workers[MAX_WORKERS];
@@ -76,12 +77,12 @@ static Failed failed[MAX_FAILED];
 static int n_failed = 0, failed_oldest = 0;
 
 static int default_threads(void) {
-    return SDL_GetCPUCount() > 1 ? 2 : 1;
+    return av_cpu_count() > 1 ? 2 : 1;
 }
 
 static void init(void) {
-    lock = SDL_CreateMutex();
-    wake = SDL_CreateCond();
+    lock = ffa_mutex_create();
+    wake = ffa_cond_create();
     memset(&config, 0, sizeof(config));
     config.threads = default_threads();
 }
@@ -158,9 +159,9 @@ static void forget_all_failures(void) {
 static void note_result(const char *path, const int result) {
     const bool url = au_is_network_url(path);
     if (result != AU_ERR_UNSUPPORTED && (result != AU_ERR_FILE || url)) return;
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     remember_failure(path);
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
 }
 
 //+-----------------------------------------------------+
@@ -313,15 +314,15 @@ static void start_workers(void) {
     for (int i = 0; i < n; i++) {
         if (workers[i].thread && workers[i].exited) {
             // It flagged its slot as its last step under the lock and needs the lock no more: this does not wait
-            SDL_WaitThread(workers[i].thread, NULL);
+            ffa_thread_join(workers[i].thread);
             workers[i].thread = NULL;
             workers[i].exited = false;
         }
         if (workers[i].thread) continue;
         workers[i].exited = false;
-        workers[i].thread = SDL_CreateThread(worker_main, "ffa_gain_scan", (void *)(intptr_t)i);
+        workers[i].thread = ffa_thread_create(worker_main, "ffa_gain_scan", (void *)(intptr_t)i);
     }
-    SDL_CondBroadcast(wake);
+    ffa_cond_broadcast(wake);
 }
 
 //+-----------------------------------------------------+
@@ -346,10 +347,10 @@ static bool keep_going(double fraction, void *user) {
 // a request for its paths from on_cached, say after au_gain_cache_remove(), is a new request, not one for a path
 // being measured. Until 4.1.1 it was skipped as a duplicate, and the value never came back.
 static void job_stored(Job *job) {
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     index_remove(job);   // single-file jobs (removing it again when the job ends does nothing)
     job->stored = true;  // album jobs
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
 }
 
 static void notify(const AuGainScanSettings *cfg, const char *path, const int result, const AuReplayGain *rg) {
@@ -444,17 +445,17 @@ static int worker_main(void *arg) {
     ff_thread_use_c_locale();
     const int index = (int)(intptr_t)arg;
     on_scan_worker = true;
-    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    ffa_thread_set_low_priority();
     // About 240 KB each, kept for every file
     AuLoudnessMeter *file = loudness_meter_create(), *album = loudness_meter_create();
 
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     for (;;) {
         // The wanted count is read again after every wake-up and job: au_set_gain_scan() may have lowered it.
         // A worker no longer wanted leaves by itself; nobody waits for it (start_workers() or au_gain_scan_stop()
         // joins it later, at once)
         while (!head && !ffa_load(&stopping) && index < wanted_workers())
-            SDL_CondWait(wake, lock);
+            ffa_cond_wait(wake, lock);
         if (ffa_load(&stopping)) break;   // au_gain_scan_stop() has taken the slot and joins this thread
         if (index >= wanted_workers()) {
             workers[index].exited = true;  // the slot is still this thread's: start_workers() joins it
@@ -467,17 +468,17 @@ static int worker_main(void *arg) {
         workers[index].job = job;
         ffa_store(&workers[index].cancel, 0);
         const AuGainScanSettings cfg = config;
-        SDL_UnlockMutex(lock);
+        ffa_mutex_unlock(lock);
 
         measure_job(index, job, &cfg, file, album);
 
-        SDL_LockMutex(lock);
+        ffa_mutex_lock(lock);
         workers[index].job = NULL;
         pending -= job->n;
         index_remove(job);
         job_free(job);
     }
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
     au_loudness_meter_free(file);
     au_loudness_meter_free(album);
     return 0;
@@ -502,10 +503,10 @@ static int request(const char *const *paths, const int count, const bool urgent,
     if (!paths || count <= 0) return 0;
     if (!ready()) return AU_ERR_SDL;
 
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     if (ffa_load(&stopping)) {
         // au_gain_scan_stop() is waiting for the workers; new ones started now would never be joined
-        SDL_UnlockMutex(lock);
+        ffa_mutex_unlock(lock);
         return 0;
     }
     const bool measure_streams = config.measure_streams;
@@ -513,7 +514,7 @@ static int request(const char *const *paths, const int count, const bool urgent,
         // Measuring would download whole files, and an album measured without them would be wrong
         for (int i = 0; i < count; i++) {
             if (paths[i] && au_is_network_url(paths[i])) {
-                SDL_UnlockMutex(lock);
+                ffa_mutex_unlock(lock);
                 return 0;
             }
         }
@@ -530,7 +531,7 @@ static int request(const char *const *paths, const int count, const bool urgent,
                        (au_gain_cache_get(paths[i], &rg) && !isnan(rg.album_gain_db));
         }
         if (all_done) {
-            SDL_UnlockMutex(lock);
+            ffa_mutex_unlock(lock);
             return 0;
         }
         if (paths[0] && paths[0][0]) {
@@ -541,13 +542,13 @@ static int request(const char *const *paths, const int count, const bool urgent,
                     pending -= queued->n;
                     push(queued, true);
                 }
-                SDL_UnlockMutex(lock);
+                ffa_mutex_unlock(lock);
                 return 0;
             }
         }
         Job *job = job_new(true, from_player, count);
         if (!job) {
-            SDL_UnlockMutex(lock);
+            ffa_mutex_unlock(lock);
             return AU_ERR_NO_MEMORY;
         }
         for (int i = 0; i < count; i++) {
@@ -566,14 +567,14 @@ static int request(const char *const *paths, const int count, const bool urgent,
         else {
             job_free(job);
         }
-        SDL_UnlockMutex(lock);
+        ffa_mutex_unlock(lock);
         return n;
     }
 
     // Single files: a job each, so the workers share a request and an urgent one moves exactly the files it names
     Job **made = av_malloc_array(count, sizeof(Job *));
     if (!made) {
-        SDL_UnlockMutex(lock);
+        ffa_mutex_unlock(lock);
         return AU_ERR_NO_MEMORY;
     }
     int n = 0;
@@ -617,24 +618,24 @@ static int request(const char *const *paths, const int count, const bool urgent,
         for (int k = 0; k < n; k++) push(made[k], false);
     if (n) start_workers();
     av_free(made);
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
     return n;
 }
 
 bool gain_scan_measures_streams(void) {
     if (!ready()) return false;
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     const bool yes = config.measure_streams;
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
     return yes;
 }
 
 bool gain_scan_request_for_player(const char *path) {
     CHAOS("gain_scan_request_for_player");
     if (!path || !ready()) return false;
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     const bool bad = known_failure(path);
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
     if (bad) return false;
     const char *paths[1] = { path };
     request(paths, 1, true, false, true);
@@ -655,21 +656,21 @@ int au_set_gain_scan(const AuGainScanSettings *cfg) {
     if (cfg && (cfg->threads < 0 || cfg->threads > MAX_WORKERS)) return AU_ERR_INVALID_ARGUMENT;
     if (!ready()) return AU_ERR_SDL;
 
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     if (cfg) config = *cfg;
     else memset(&config, 0, sizeof(config));
     if (config.threads == 0) config.threads = default_threads();
     // Workers above the new count leave by themselves after their current job; this does not wait for them
     if (head) start_workers();
-    SDL_CondBroadcast(wake);
-    SDL_UnlockMutex(lock);
+    ffa_cond_broadcast(wake);
+    ffa_mutex_unlock(lock);
     return AU_OK;
 }
 
 void au_gain_scan_cancel(void) {
     CHAOS("au_gain_scan_cancel");
     if (!ready()) return;
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     Job *prev = NULL, *j = head;
     while (j) {
         Job *next = j->next;
@@ -685,14 +686,14 @@ void au_gain_scan_cancel(void) {
     }
     for (int i = 0; i < MAX_WORKERS; i++)
         if (workers[i].job && !workers[i].job->from_player) ffa_store(&workers[i].cancel, 1);
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
 }
 
 int au_gain_scan_pending(void) {
     if (!ready()) return 0;
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     const int n = pending;
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
     return n;
 }
 
@@ -700,9 +701,9 @@ int au_gain_scan_stop(void) {
     CHAOS("au_gain_scan_stop");
     if (!ready()) return AU_ERR_SDL;
     if (on_scan_worker) return AU_ERR_WRONG_THREAD; // from on_cached: it would wait for the thread making the call
-    SDL_Thread *threads[MAX_WORKERS];
+    FfThread *threads[MAX_WORKERS];
     int n = 0;
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     ffa_store(&stopping, 1);
     while (head) {
         Job *j = head;
@@ -716,14 +717,14 @@ int au_gain_scan_stop(void) {
         workers[i].thread = NULL;
         workers[i].exited = false;
     }
-    SDL_CondBroadcast(wake);
-    SDL_UnlockMutex(lock);
+    ffa_cond_broadcast(wake);
+    ffa_mutex_unlock(lock);
 
-    for (int i = 0; i < n; i++) SDL_WaitThread(threads[i], NULL);
+    for (int i = 0; i < n; i++) ffa_thread_join(threads[i]);
 
-    SDL_LockMutex(lock);
+    ffa_mutex_lock(lock);
     ffa_store(&stopping, 0);
     forget_all_failures();
-    SDL_UnlockMutex(lock);
+    ffa_mutex_unlock(lock);
     return AU_OK;
 }

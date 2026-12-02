@@ -9,54 +9,54 @@
 /* ---------- recording the callback ---------- */
 
 #define MAX_DONE 256
-static SDL_mutex *done_lock;
+static FfMutex *done_lock;
 static char *done_path[MAX_DONE];
 static int done_result[MAX_DONE];
-static SDL_threadID done_thread[MAX_DONE];   // the worker that reported it
+static FfThreadId done_thread[MAX_DONE];   // the worker that reported it
 static int done_n = 0;
 
 static void on_cached(const char *path, int result, const AuReplayGain *rg, void *user) {
     (void)user;
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     if (done_n < MAX_DONE) {
         done_path[done_n] = strdup(path);
         done_result[done_n] = result;
-        done_thread[done_n] = SDL_ThreadID();
+        done_thread[done_n] = ffa_thread_self();
         done_n++;
     }
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
     if (result == AU_OK && !rg) tc_failures++;
 }
 
 static void reset_done(void) {
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     for (int i = 0; i < done_n; i++) free(done_path[i]);
     done_n = 0;
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
 }
 
 static int done_count(void) {
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     const int n = done_n;
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
     return n;
 }
 
 // Position of `file` among the callbacks, -1 if absent
 static int done_index(const char *file) {
     int at = -1;
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     for (int i = 0; i < done_n && at < 0; i++)
         if (strstr(done_path[i], file)) at = i;
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
     return at;
 }
 
 static bool wait_idle(uint32_t timeout_ms) {
-    const uint32_t end = SDL_GetTicks() + timeout_ms;
+    const uint32_t end = tc_ticks() + timeout_ms;
     while (au_gain_scan_pending() > 0) {
-        if ((int32_t)(end - SDL_GetTicks()) <= 0) return false;
-        SDL_Delay(5);
+        if ((int32_t)(end - tc_ticks()) <= 0) return false;
+        ffa_sleep_ms(5);
     }
     return true;
 }
@@ -124,13 +124,13 @@ static void test_request_uses_every_worker(void) {
     CHECK(wait_idle(10000));
     CHECK(done_count() == 5);
     int threads = 0;
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     for (int i = 0; i < done_n; i++) {
         bool seen = false;
         for (int k = 0; k < i && !seen; k++) seen = done_thread[k] == done_thread[i];
         threads += !seen;
     }
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
     printf("   5 files of one request measured on %d threads\n", threads);
     CHECK(threads == 2);
     configure(1);
@@ -234,10 +234,10 @@ static void test_configure_and_stop(void) {
     for (int i = 0; i < 4; i++) au_gain_scan_request(&more[i], 1, AU_SCAN_PREFETCH);
     CHECK(wait_idle(10000));
     tc_sleep_ms(50);                                                 // all four workers are idle now
-    const uint32_t t0 = SDL_GetTicks();
+    const uint32_t t0 = tc_ticks();
     configure(1);
-    printf("   lowering 4 idle workers to 1 took %u ms\n", SDL_GetTicks() - t0);
-    CHECK(SDL_GetTicks() - t0 < 2000);
+    printf("   lowering 4 idle workers to 1 took %u ms\n", tc_ticks() - t0);
+    CHECK(tc_ticks() - t0 < 2000);
     au_gain_scan_stop();
     const AuGainScanSettings bad = { .threads = 99 };
     CHECK(au_set_gain_scan(&bad) == AU_ERR_INVALID_ARGUMENT);
@@ -252,22 +252,22 @@ static void test_configure_and_stop(void) {
 
 // Settings from inside on_cached (a scan worker): lowering the count there used to join the calling worker itself, and
 // au_gain_scan_stop() joined every worker including its caller. Lowering now never waits; stopping from there is refused.
-static SDL_atomic_t from_callback_calls;
-static Uint32 from_callback_ms;
+static FfAtomic from_callback_calls;
+static uint32_t from_callback_ms;
 
 static void on_cached_reconfigures(const char *path, int result, const AuReplayGain *rg, void *user) {
     on_cached(path, result, rg, user);
-    if (SDL_AtomicIncRef(&from_callback_calls) != 0) return;   // the first callback only
-    const Uint32 t0 = SDL_GetTicks();
+    if (ffa_fetch_add(&from_callback_calls, 1) != 0) return;   // the first callback only
+    const uint32_t t0 = tc_ticks();
     const AuGainScanSettings one = { .threads = 1, .on_cached = on_cached_reconfigures };
     CHECK(au_set_gain_scan(&one) == AU_OK);
     CHECK(au_gain_scan_stop() == AU_ERR_WRONG_THREAD);          // refused: it would wait for this thread
-    from_callback_ms = SDL_GetTicks() - t0;
+    from_callback_ms = tc_ticks() - t0;
 }
 
 static void test_configure_from_callback(void) {
     reset_done();
-    SDL_AtomicSet(&from_callback_calls, 0);
+    ffa_store(&from_callback_calls, 0);
     const AuGainScanSettings four = { .threads = 4, .on_cached = on_cached_reconfigures };
     REQUIRE(au_set_gain_scan(&four) == AU_OK);
     const char *paths[4] = { scan_file(13), scan_file(14), scan_file(15), scan_file(16) };
@@ -275,7 +275,7 @@ static void test_configure_from_callback(void) {
     CHECK(au_gain_scan_request(paths, 4, AU_SCAN_PREFETCH) == 4);
     CHECK(wait_idle(10000));
     printf("   configure + stop from on_cached took %u ms\n", from_callback_ms);
-    CHECK(SDL_AtomicGet(&from_callback_calls) >= 1 && from_callback_ms < 1000);
+    CHECK(ffa_load(&from_callback_calls) >= 1 && from_callback_ms < 1000);
     CHECK(done_count() == 4);
     // Lowered to 1 while the others were measuring; raising again reuses their slots once they have left
     configure(4);
@@ -306,7 +306,7 @@ static double gain_when_open(const int32_t handle) {
     double db = -999;
     for (int i = 0; i < 200; i++) {
         if (au_track_gain_db(handle, &db) == AU_OK) break;
-        SDL_Delay(5);
+        ffa_sleep_ms(5);
     }
     return db;
 }
@@ -320,10 +320,10 @@ static int again_queued = -1;           // what that request returned
 
 static void on_cached_again(const char *path, int result, const AuReplayGain *rg, void *user) {
     on_cached(path, result, rg, user);
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     const bool mine = again_path && !strcmp(path, again_path) && result == AU_OK;
     if (mine) again_path = NULL;
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
     if (!mine) return;
     au_gain_cache_remove(path);
     int queued;
@@ -334,16 +334,16 @@ static void on_cached_again(const char *path, int result, const AuReplayGain *rg
     else {
         queued = au_gain_scan_request(&path, 1, AU_SCAN_PREFETCH);
     }
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     again_queued = queued;
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
 }
 
 static bool wait_done(const int n, const uint32_t timeout_ms) {
-    const uint32_t end = SDL_GetTicks() + timeout_ms;
+    const uint32_t end = tc_ticks() + timeout_ms;
     while (done_count() < n || au_gain_scan_pending() > 0) {
-        if ((int32_t)(end - SDL_GetTicks()) <= 0) return false;
-        SDL_Delay(5);
+        if ((int32_t)(end - tc_ticks()) <= 0) return false;
+        ffa_sleep_ms(5);
     }
     return true;
 }
@@ -356,16 +356,16 @@ static void test_request_again_from_callback(void) {
     const char *f = scan_file(20);
     au_gain_cache_remove(f);
     reset_done();
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     again_path = f;
     again_album = false;
     again_queued = -1;
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
     CHECK(au_gain_scan_request(&f, 1, AU_SCAN_PREFETCH) == 1);
     CHECK(wait_done(2, 10000));
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     const int file_queued = again_queued;
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
     printf("   file asked for again from its callback: %d queued, %d callbacks\n", file_queued, done_count());
     CHECK(file_queued == 1);
     CHECK(done_count() == 2);
@@ -376,16 +376,16 @@ static void test_request_again_from_callback(void) {
     au_gain_cache_remove(album[0]);
     au_gain_cache_remove(album[1]);
     reset_done();
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     again_path = album[0];
     again_album = true;
     again_queued = -1;
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
     CHECK(au_gain_scan_request_album(album, 2, AU_SCAN_PREFETCH) == 2);
     CHECK(wait_done(4, 20000));
-    SDL_LockMutex(done_lock);
+    ffa_mutex_lock(done_lock);
     const int album_queued = again_queued;
-    SDL_UnlockMutex(done_lock);
+    ffa_mutex_unlock(done_lock);
     printf("   album asked for again from its first callback: %d queued, %d callbacks\n", album_queued, done_count());
     CHECK(album_queued == 2);
     CHECK(done_count() == 4);
@@ -403,11 +403,11 @@ static void test_player_measures_missing(void) {
     CHECK(au_set_replaygain(&rg) == AU_OK);
 
     // Untagged and not cached: measured before it starts (well within the default 500 ms)
-    const uint32_t t0 = SDL_GetTicks();
+    const uint32_t t0 = tc_ticks();
     const char *fresh = scan_file(24);
     int32_t h = au_play(fresh, NULL);
     const double first = gain_when_open(h);
-    printf("   measured before start: %+.2f dB after %u ms\n", first, SDL_GetTicks() - t0);
+    printf("   measured before start: %+.2f dB after %u ms\n", first, tc_ticks() - t0);
     CHECK(fabs(first - 5.0) < 0.1);
     CHECK(au_gain_cache_get(fresh, NULL));
 
@@ -455,7 +455,7 @@ static void test_player_measures_missing(void) {
 
 int main(int argc, char **argv) {
     tc_setup(argc, argv);
-    done_lock = SDL_CreateMutex();
+    done_lock = ffa_mutex_create();
     char cache[1100];
     snprintf(cache, sizeof(cache), "%s/test_gain_scan.cache", tc_fixture_dir);
     remove(cache);

@@ -87,29 +87,29 @@ static bool prepare_recorded = false;
 static void record_prepare_position(void) {
     AuStatus s;
     au_get_status(&s);
-    SDL_LockMutex(tc_mutex);
+    ffa_mutex_lock(tc_mutex);
     if (!prepare_recorded) {
         prepare_position = s.position;
         prepare_recorded = true;
     }
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
 }
 
 static void watch_prepare_position(void) {
-    SDL_LockMutex(tc_mutex);
+    ffa_mutex_lock(tc_mutex);
     prepare_position = -1;
     prepare_recorded = false;
     tc_on_prepare_next_hook = record_prepare_position;
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
 }
 
 // The recorded position, -1 when no prepare-next came within ms
 static double wait_prepare_position(const int ms) {
     for (int t = 0; t <= ms; t += 5) {
-        SDL_LockMutex(tc_mutex);
+        ffa_mutex_lock(tc_mutex);
         const bool got = prepare_recorded;
         const double at = prepare_position;
-        SDL_UnlockMutex(tc_mutex);
+        ffa_mutex_unlock(tc_mutex);
         if (got) return at;
         tc_sleep_ms(5);
     }
@@ -133,14 +133,15 @@ static void test_prepare_next_setter(void) {
     CHECK(at > 4.2 && at < 4.8);
     CHECK(TC_WAIT_FIELD(eof, 1, 4000));
 
-    SDL_LockMutex(tc_mutex);
+    ffa_mutex_lock(tc_mutex);
     tc_on_prepare_next_hook = NULL;
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
     CHECK(au_set_prepare_next(10) == AU_OK);    // the other tests expect the default
 }
 
 // au_set_output_format(): the device is opened again in the new format, and playback continues
 static void test_output_format_setter(void) {
+    TC_DEVICE_ONLY();
     CHECK(au_set_output_format(9, 0) == AU_ERR_INVALID_ARGUMENT);
     CHECK(au_set_output_format(-1, 0) == AU_ERR_INVALID_ARGUMENT);
     CHECK(au_set_output_format(2, 7999) == AU_ERR_INVALID_ARGUMENT);
@@ -203,9 +204,9 @@ static void test_range_time(void) {
     e = tc_snapshot();
     CHECK(e.eof_error == 0);
 
-    SDL_LockMutex(tc_mutex);
+    ffa_mutex_lock(tc_mutex);
     tc_on_prepare_next_hook = NULL;
-    SDL_UnlockMutex(tc_mutex);
+    ffa_mutex_unlock(tc_mutex);
     CHECK(au_set_prepare_next(10) == AU_OK);
 
     // A start past the end of the file plays nothing and ends cleanly
@@ -262,27 +263,28 @@ static void test_play_options(void) {
 }
 
 // Readers of the meters while the output format changes under them: the tap is remade for every format
-static SDL_atomic_t meter_stop;
+static FfAtomic meter_stop;
 static int meter_reader(void *arg) {
     int *reads = arg;
     AuSpectrum *sp = au_spectrum_create(1024);
     static float mags[513];
-    while (!SDL_AtomicGet(&meter_stop)) {
+    while (!ffa_load(&meter_stop)) {
         AuLevels lv;
         if (au_get_levels(0.02, &lv) == AU_OK) (*reads)++;
         if (lv.channels > 8 || lv.peak[0] > 2.0f) (*reads) = -1000000;   // garbage
         int rate;
         if (sp && au_spectrum_read(sp, -1, mags, 513, &rate) == AU_OK && mags[20] > 2.0f) (*reads) = -1000000;
-        SDL_Delay(1);
+        ffa_sleep_ms(1);
     }
     au_spectrum_free(sp);
     return 0;
 }
 
 static void test_meters_during_format_changes(void) {
+    TC_DEVICE_ONLY();
     int reads = 0;
-    SDL_AtomicSet(&meter_stop, 0);
-    SDL_Thread *th = SDL_CreateThread(meter_reader, "meter_reader", &reads);
+    ffa_store(&meter_stop, 0);
+    FfThread *th = ffa_thread_create(meter_reader, "meter_reader", &reads);
     REQUIRE(th);
     au_play(fx("long_6s.flac"), NULL);
     CHECK(TC_WAIT_FIELD(started, 1, 3000));
@@ -291,8 +293,8 @@ static void test_meters_during_format_changes(void) {
         CHECK(TC_WAIT_FIELD(device, i + 1, 3000));
         tc_sleep_ms(30);
     }
-    SDL_AtomicSet(&meter_stop, 1);
-    SDL_WaitThread(th, NULL);
+    ffa_store(&meter_stop, 1);
+    ffa_thread_join(th);
     printf("   %d reads while the format changed 20 times\n", reads);
     CHECK(reads > 50);
     au_stop();

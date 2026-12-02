@@ -12,3 +12,8 @@ race:libavcodec.so
 race:libavformat.so
 race:libavfilter.so
 race:libswresample.so
+
+# libdbus (uninstrumented) takes its connection and bus locks in one order when SDL3 opens its D-Bus connection at
+# init (RealtimeKit priority) and in the other when SDL_Quit() closes it, both on the caller's thread: libdbus's own
+# locks only, no ffaudio lock in the cycle (seen with Ubuntu's libdbus and the static SDL3 of the release builds).
+deadlock:libdbus-1.so

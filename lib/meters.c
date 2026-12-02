@@ -40,26 +40,27 @@ typedef struct TapView {
 } TapView;
 
 static double now_seconds(void) {
-    return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
+    return ffa_now_seconds();
 }
 
-// tap_mutex held. The `want` frames heard last: the device plays what the callback wrote about two periods later
-// (the model au_get_status() uses for positions).
+// tap_mutex held. The `want` frames heard last: the output plays what the render wrote during the next period and it
+// is heard `latency` after that (SDL: about two periods in all; the model au_get_status() uses for positions).
 static TapView tap_view(AudioPlayer *ap, const StatusSnapshot *st, const uint32_t want) {
     TapView v = { .tap = &ap->tap, .silent = true };
     const MeterTap *tp = &ap->tap;
     if (!tp->buf || st->period <= 0 || tp->rate <= 0) return v;
     const double elapsed = now_seconds() - st->callback_time;
-    if (elapsed > 4 * st->period + 0.1) return v;   // the device stopped (nothing to play)
+    if (st->interpolate && elapsed > 3 * st->period + st->latency + 0.1) return v;   // the device stopped (nothing to play)
     const uint32_t published = (uint32_t)ffa_load_acquire(&tp->published);
     uint32_t end = published;
     if (st->tap_gen == tp->gen) {
-        const double behind = (2 * st->period - FFMIN(elapsed, st->period)) * tp->rate;
+        const double played = st->interpolate ? FFMIN(elapsed, st->period) : st->period;
+        const double behind = (st->period + st->latency - played) * tp->rate;
         end = (uint32_t)st->tap_end - (uint32_t)llrint(FFMAX(0.0, behind));
         if ((int32_t)(end - published) > 0) end = published;
     }
     // Never more than what is there and safe from being overwritten while it is read (a few periods)
-    const uint32_t room = tp->frames - FFMIN(tp->frames / 2, (uint32_t)llrint(4 * st->period * tp->rate));
+    const uint32_t room = tp->frames - FFMIN(tp->frames / 2, (uint32_t)llrint((3 * st->period + st->latency) * tp->rate));
     const uint32_t avail = FFMIN(published, room);
     const uint32_t n = FFMIN(want, avail);
     if (n == 0 || (uint32_t)(published - end) > room - n) return v;
@@ -83,9 +84,9 @@ static float tap_sample(const MeterTap *tp, const uint32_t frame, const int ch) 
 }
 
 static bool take_status(AudioPlayer *ap, StatusSnapshot *st) {
-    SDL_LockMutex(ap->status_mutex);
+    ffa_mutex_lock(ap->status_mutex);
     *st = ap->status;
-    SDL_UnlockMutex(ap->status_mutex);
+    ffa_mutex_unlock(ap->status_mutex);
     return true;
 }
 
@@ -100,7 +101,7 @@ int au_get_levels(const double window_seconds, AuLevels *out) {
 
     StatusSnapshot st;
     take_status(ap, &st);   // released before tap_mutex: the locks are never nested
-    SDL_LockMutex(ap->tap_mutex);
+    ffa_mutex_lock(ap->tap_mutex);
     const MeterTap *tp = &ap->tap;
     out->channels = tp->buf ? FFMIN(tp->channels, 8) : 0;
     out->sample_rate = tp->buf ? tp->rate : 0;
@@ -123,7 +124,7 @@ int au_get_levels(const double window_seconds, AuLevels *out) {
         }
         break;
     }
-    SDL_UnlockMutex(ap->tap_mutex);
+    ffa_mutex_unlock(ap->tap_mutex);
     return AU_OK;
 }
 
@@ -193,13 +194,13 @@ int au_spectrum_read(AuSpectrum *s, const int channel, float *magnitudes, const 
     // Copy the window out, so the lock is only held for that; the FFT runs on the caller's thread
     StatusSnapshot st;
     take_status(ap, &st);
-    SDL_LockMutex(ap->tap_mutex);
+    ffa_mutex_lock(ap->tap_mutex);
     const MeterTap *tp = &ap->tap;
     const int channels = tp->buf ? FFMIN(tp->channels, 8) : 0;
     const int rate = tp->buf ? tp->rate : 0;
     bool got = false;
     if (channel >= channels && channels > 0) {
-        SDL_UnlockMutex(ap->tap_mutex);
+        ffa_mutex_unlock(ap->tap_mutex);
         return AU_ERR_INVALID_ARGUMENT;
     }
     for (int attempt = 0; attempt < 3 && channels > 0; attempt++) {
@@ -212,7 +213,7 @@ int au_spectrum_read(AuSpectrum *s, const int channel, float *magnitudes, const 
                 s->frames[(size_t)(pad + i) * channels + c] = tap_sample(tp, v.start + i, c);
         if (tap_view_intact(&v)) { got = true; break; }
     }
-    SDL_UnlockMutex(ap->tap_mutex);
+    ffa_mutex_unlock(ap->tap_mutex);
     if (sample_rate) *sample_rate = rate;
     if (!got) return AU_OK;
 

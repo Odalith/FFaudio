@@ -6,6 +6,7 @@
  *   test_races <fixture-dir> <case>
  */
 #include "test_common.h"
+#include "http_server.h"
 
 // The worker must not publish a track's details before the track is registered for au_track_info(): a delay
 // between starting the worker and registering the track made AU_EVENT_TRACK_OPENED come with nothing to read
@@ -44,7 +45,7 @@ static void race_opened_before_started(void) {
 
 // A broken file as the only track must give AU_EVENT_PREPARE_NEXT whichever of its two ends reaches the control
 // thread first: the mixer's (FFAUDIO_CHAOS_AT=eos stored, failure not posted=…, the failure message is late) or the
-// failure message (FFAUDIO_CHAOS_AT=sdl_audio_callback=…, the callback notices the end late)
+// failure message (FFAUDIO_CHAOS_AT=mixer_render=…, the callback notices the end late)
 static void race_failed_track(void) {
     for (int i = 0; i < 3; i++) {
         tc_reset_events();
@@ -87,6 +88,26 @@ static void race_play_then_queue(void) {
     CHECK(e.prepare_next == 1 && e.last_prepare_handle == b); // only for b, the last one
 }
 
+// A stream stopped right after it opened, before its decoder started its packet queue (FFAUDIO_CHAOS_AT=track_thread:
+// opened, queue not started=…): starting the queue undid the stop's abort, the reader left at once, and the decoder
+// waited for packets forever, so au_shutdown() waited for it forever. Found by test_render under ThreadSanitizer.
+static void race_stop_during_open(void) {
+    TsServer srv;
+    REQUIRE(ts_start(&srv, tc_fixture_dir));
+    char url[256];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/files/long_6s.flac", srv.port);
+    for (int i = 0; i < 2; i++) {
+        tc_reset_events();
+        REQUIRE(au_play(url, NULL) > 0);
+        CHECK(TC_WAIT_FIELD(opened, 1, 10000));
+        au_stop();                                // while the worker waits at the forced point
+        CHECK(TC_WAIT_FIELD(eof, 1, 5000));
+    }
+    au_shutdown();                                // hangs without the fix: CTest's timeout fails the test
+    REQUIRE(tc_init_player(0) == 0);              // main() shuts down a player
+    ts_stop(&srv);
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: %s <fixture-dir> registration|failed_track|pause_after_queue|play_then_queue\n", argv[0]);
@@ -100,6 +121,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(which, "pause_after_queue")) RUN_TEST(race_pause_after_queue);
     else if (!strcmp(which, "play_then_queue")) RUN_TEST(race_play_then_queue);
     else if (!strcmp(which, "opened_before_started")) RUN_TEST(race_opened_before_started);
+    else if (!strcmp(which, "stop_during_open")) RUN_TEST(race_stop_during_open);
     else { fprintf(stderr, "unknown case '%s'\n", which); return 2; }
     au_shutdown();
     return tc_finish(which);

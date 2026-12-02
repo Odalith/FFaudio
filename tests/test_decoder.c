@@ -259,7 +259,7 @@ static void test_live(void) {
 }
 
 static int interrupt_later(void *d) {
-    SDL_Delay(300);
+    ffa_sleep_ms(300);
     au_decoder_interrupt(d);
     return 0;
 }
@@ -270,17 +270,17 @@ static void test_interrupt(void) {
     REQUIRE(d);
     const int max = 48000 * 6;
     float *buf = malloc((size_t)max * 2 * sizeof(float));
-    SDL_Thread *t = SDL_CreateThread(interrupt_later, "interrupt", d);
-    const Uint32 t0 = SDL_GetTicks();
+    FfThread *t = ffa_thread_create(interrupt_later, "interrupt", d);
+    const uint32_t t0 = tc_ticks();
     int r = 0, n = 0;
     while ((r = au_decoder_read(d, buf + 2 * n, max - n)) > 0) n += r;
-    const Uint32 took = SDL_GetTicks() - t0;
+    const uint32_t took = tc_ticks() - t0;
     printf("   interrupted after %u ms (%d frames read)\n", took, n);
     CHECK(r == AU_ERR_CANCELLED);
     CHECK(took < 3000);
     CHECK(au_decoder_read(d, buf, 16) == AU_ERR_CANCELLED);
     CHECK(au_decoder_seek(d, 0) == AU_ERR_CANCELLED);
-    SDL_WaitThread(t, NULL);
+    ffa_thread_join(t);
     free(buf);
     au_decoder_close(d);
 }

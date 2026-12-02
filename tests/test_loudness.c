@@ -133,13 +133,13 @@ static int measure_thread(void *arg) {
 static void test_album_in_parallel(void) {
     const char *files[] = { "ld_m23_48k.flac", "ld_m33_48k.flac", "ld_gate.flac" };
     Measured jobs[3];
-    SDL_Thread *th[3];
+    FfThread *th[3];
     for (int i = 0; i < 3; i++) {
         jobs[i] = (Measured){ .file = fx(files[i]) };
-        th[i] = SDL_CreateThread(measure_thread, "tc_measure", &jobs[i]);
+        th[i] = ffa_thread_create(measure_thread, "tc_measure", &jobs[i]);
         REQUIRE(th[i]);
     }
-    for (int i = 0; i < 3; i++) SDL_WaitThread(th[i], NULL);
+    for (int i = 0; i < 3; i++) ffa_thread_join(th[i]);
     for (int i = 0; i < 3; i++) REQUIRE(jobs[i].ret == AU_OK && jobs[i].m);
 
     // Album 1: 0 + 1 + 2; album 2: 2 + 1 + 0

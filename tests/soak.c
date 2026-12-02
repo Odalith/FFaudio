@@ -25,6 +25,9 @@
  *                  requests, and MP3s also as endless live streams with "now playing" titles, sometimes throttled
  *                  below real time (stalls) or with dropped connections (reconnects). Default 0
  *     -v           print every ffaudio log message
+ *     -a           the application output (AU_HINT_OUTPUT "application"): a render thread calls au_render() at the
+ *                  pace of -x (0 = real time), switching formats now and then, instead of a device
+ *     -A           the application output rendered with au_render_offline(), as fast as it goes
  *
  * Ctrl-C stops it cleanly (a second Ctrl-C aborts), so sanitizer builds still print their leak report.
  * Media files are only read.
@@ -132,7 +135,7 @@ static bool start_server_process(void) {
         close(fds[0]);
         TsServer srv;
         int port = 0;
-        if (SDL_Init(0) == 0 && ts_start(&srv, "")) port = srv.port;
+        if (ts_start(&srv, "")) port = srv.port;
         if (write(fds[1], &port, sizeof(port)) != (ssize_t)sizeof(port)) _exit(1);
         close(fds[1]);
         if (!port) _exit(1);
@@ -201,6 +204,10 @@ static atomic_long heartbeat;          // seconds since start, written by the ma
 static atomic_long last_started_at;    // when a track last started
 static const char *_Atomic last_action = "start";
 static bool verbose, trim, keep_cache;
+static int render_mode;                // 0 device, 'a' au_render() paced, 'A' au_render_offline()
+static double render_scale;            // -x for au_render(): 0.1 = 10x real time, 0 = real time
+static pthread_mutex_t render_gate = PTHREAD_MUTEX_INITIALIZER;   // no render during au_shutdown()/au_init()
+static atomic_long n_rendered_frames, n_format_switches;
 
 static double now_s(void) {
     struct timespec ts;
@@ -437,6 +444,43 @@ static void init_player(void) {
 //| Side threads                                        |
 //+-----------------------------------------------------+
 
+// The application output: what an application's audio callback (-a) or export loop (-A) does
+static void *render_thread(void *arg) {
+    (void)arg;
+    static const int formats[][2] = {{2, 48000}, {2, 44100}, {6, 48000}, {1, 22050}, {8, 96000}};
+    enum { CHUNK = 512 };
+    float *buf = malloc(sizeof(float) * CHUNK * 8);
+    int f = 0;
+    double next_switch = now_s() + 60 + rnd_int(240), next_due = now_s();
+    while (buf && !atomic_load(&stop_requested)) {
+        if (now_s() >= next_switch) {
+            f = rnd_int((int)(sizeof(formats) / sizeof(formats[0])));
+            atomic_fetch_add(&n_format_switches, 1);
+            next_switch = now_s() + 60 + rnd_int(240);
+        }
+        const int ch = formats[f][0], rate = formats[f][1];
+        pthread_mutex_lock(&render_gate);
+        const int got = render_mode == 'a' ? au_render(buf, CHUNK, ch, rate) : au_render_offline(buf, CHUNK, ch, rate);
+        pthread_mutex_unlock(&render_gate);
+        if (got < 0) {
+            fprintf(stderr, "[%6ld s] render failed: %s\n", elapsed_s(), au_result_string(got));
+            usleep(100000);
+            continue;
+        }
+        atomic_fetch_add(&n_rendered_frames, got);
+        if (render_mode == 'a') {             // the device's pace, scaled
+            next_due += CHUNK / (double)rate * (render_scale > 0 ? render_scale : 1.0);
+            const double wait = next_due - now_s();
+            if (wait > 0) usleep((useconds_t)(wait * 1e6));
+            else if (wait < -1) next_due = now_s();   // fell behind (a restart): no catching up in a burst
+        } else if (got == 0) {
+            usleep(20000);                    // nothing plays: an export loop would stop here
+        }
+    }
+    free(buf);
+    return NULL;
+}
+
 // Loudness analysis and probing, independent of the player, like a library scanner in an application
 static void *analysis_thread(void *arg) {
     (void)arg;
@@ -670,7 +714,7 @@ int main(int argc, char **argv) {
     base_seed = (uint64_t)time(NULL);
     int opt;
     double dump_minutes = 0;
-    while ((opt = getopt(argc, argv, "t:x:s:o:i:r:j:c:kd:mw:B:v")) != -1) {
+    while ((opt = getopt(argc, argv, "t:x:s:o:i:r:j:c:kd:mw:B:vaA")) != -1) {
         switch (opt) {
             case 't': hours = atof(optarg); break;
             case 'x': scale = atof(optarg); break;
@@ -681,13 +725,14 @@ int main(int argc, char **argv) {
             case 'j': junk_percent = atoi(optarg); break;
             case 'c': cache_file = optarg; break;
             case 'v': verbose = true; break;
+            case 'a': case 'A': render_mode = opt; break;
             case 'm': trim = true; break;
             case 'w': web_percent = atoi(optarg); break;
             case 'B': max_buffer_seconds = atof(optarg); break;
             case 'k': keep_cache = true; break;
             case 'd': dump_minutes = atof(optarg); break;
             default:
-                fprintf(stderr, "usage: %s [-t hours] [-x scale] [-s seed] [-o csv] [-i s] [-r min] [-j %%] [-c cache] [-v] <dir>...\n", argv[0]);
+                fprintf(stderr, "usage: %s [-t hours] [-x scale] [-s seed] [-o csv] [-i s] [-r min] [-j %%] [-c cache] [-v] [-a|-A] <dir>...\n", argv[0]);
                 return 2;
         }
     }
@@ -696,10 +741,14 @@ int main(int argc, char **argv) {
         if (nftw(argv[i], collect, 32, FTW_PHYS) != 0) fprintf(stderr, "could not read %s\n", argv[i]);
     if (!audio.n) { fprintf(stderr, "no audio files found\n"); return 1; }
 
-    if (scale > 0) {
+    render_scale = scale;
+    if (render_mode) {
+        if (au_set_hint(AU_HINT_OUTPUT, "application") != AU_OK) { fprintf(stderr, "no application output\n"); return 1; }
+    } else if (scale > 0) {
         char ts[32];
         snprintf(ts, sizeof(ts), "%g", scale);
-        setenv("SDL_AUDIODRIVER", "disk", 1);
+        setenv("SDL_AUDIODRIVER", "disk", 1);           // SDL2
+        setenv("SDL_AUDIO_DRIVER", "disk", 1);          // SDL3
         setenv("SDL_AUDIO_DISK_OUTPUT_FILE", "/dev/null", 1);   // SDL3 (sdl2-compat)
         setenv("SDL_DISKAUDIOFILE", "/dev/null", 1);            // SDL2
         setenv("SDL_AUDIO_DISK_TIMESCALE", ts, 1);
@@ -709,7 +758,9 @@ int main(int argc, char **argv) {
     fprintf(csv, "seconds,rss_kb,rss_anon_kb,heap_kb,heap_free_kb,heap_total_kb,threads,fds,tracks_started,tracks_ended,tracks_failed,actions,"
                  "analyses,probes,reinits,log_errors,gains_cached,gain_cache_entries,pending_scans,buffering_waits,stream_titles\n");
     printf("ffaudio %s soak: %zu audio + %zu other files, %.2f h, seed %llu, %s, CSV %s\n", au_get_version(), audio.n,
-           junk.n, hours, (unsigned long long)base_seed, scale > 0 ? "disk driver (fast)" : "real device", csv_path);
+           junk.n, hours, (unsigned long long)base_seed,
+           render_mode == 'a' ? (scale > 0 ? "au_render() (fast)" : "au_render() (real time)")
+           : render_mode == 'A' ? "au_render_offline()" : scale > 0 ? "disk driver (fast)" : "real device", csv_path);
 
     if (max_buffer_seconds > 0) {
         const AuNetworkSettings net = { .max_buffer_seconds = max_buffer_seconds };
@@ -730,9 +781,10 @@ int main(int argc, char **argv) {
     init_player();
     play_random(false);
 
-    pthread_t analyser, watchdog;
+    pthread_t analyser, watchdog, renderer;
     pthread_create(&analyser, NULL, analysis_thread, NULL);
     pthread_create(&watchdog, NULL, watchdog_thread, NULL);
+    if (render_mode) pthread_create(&renderer, NULL, render_thread, NULL);
 
     double next_dump = dump_minutes > 0 ? 0 : 1e18;
     double next_sample = 0, next_reinit = reinit_minutes > 0 ? reinit_minutes * 60.0 : 1e18;
@@ -747,8 +799,10 @@ int main(int argc, char **argv) {
         const double t = now_s() - t0;
         if (t >= next_reinit) {
             ACTION("reinit");
+            pthread_mutex_lock(&render_gate);
             au_shutdown();
             init_player();
+            pthread_mutex_unlock(&render_gate);
             play_random(false);
             atomic_fetch_add(&n_reinits, 1);
             next_reinit += reinit_minutes * 60.0;
@@ -784,6 +838,7 @@ int main(int argc, char **argv) {
     record();
     n_fit = n_samples;
     atomic_store(&stop_requested, 1);
+    if (render_mode) pthread_join(renderer, NULL);   // it stops at stop_requested, before au_shutdown()
     au_shutdown();
     pthread_join(analyser, NULL);
     au_gain_scan_stop();
@@ -791,6 +846,9 @@ int main(int argc, char **argv) {
     pthread_join(watchdog, NULL);
     summary();
     printf("   network: %ld buffering waits, %ld stream titles\n", atomic_load(&n_buffering), atomic_load(&n_titles));
+    if (render_mode)
+        printf("   rendered: %ld frames, %ld format switches\n", atomic_load(&n_rendered_frames),
+               atomic_load(&n_format_switches));
     stop_server_process();
     fclose(csv);
     for (size_t i = 0; i < audio.n; i++) free(audio.items[i]);

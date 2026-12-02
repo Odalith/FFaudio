@@ -24,7 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <SDL2/SDL.h>
+#include "tc_platform.h"
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -53,9 +53,9 @@ typedef struct TsServer {
     int port;
     char root[1024];
     ts_socket listener;
-    SDL_Thread *thread;
-    SDL_atomic_t stop, active;
-    SDL_mutex *lock;
+    FfThread *thread;
+    FfAtomic stop, active;
+    FfMutex *lock;
     // What clients asked for (guarded by lock)
     int requests, range_requests;
     char last_path[512];
@@ -88,14 +88,14 @@ static void ts_parse_options(TsServer *s, char *path, TsOptions *o) {
         kv = amp ? amp + 1 : NULL;
     }
     if (o->drop) {
-        SDL_LockMutex(s->lock);
+        ffa_mutex_lock(s->lock);
         bool done = false;
         for (int i = 0; i < s->n_dropped; i++) done = done || !strcmp(s->dropped[i], key);
         // Once the table is full no more drops: dropping a URL on every request would make each reconnect fetch
         // just a few bytes before the next drop
         if (done || s->n_dropped >= (int)(sizeof(s->dropped) / sizeof(s->dropped[0]))) o->drop = 0;
         else snprintf(s->dropped[s->n_dropped++], sizeof(s->dropped[0]), "%s", key);
-        SDL_UnlockMutex(s->lock);
+        ffa_mutex_unlock(s->lock);
     }
 }
 
@@ -103,21 +103,21 @@ static bool ts_send_all(ts_socket sock, const char *data, size_t len);
 
 // Send a body chunk, keeping to o->bps and stopping at o->drop (sent counts the body bytes so far). false = stop.
 static bool ts_send_body(TsServer *s, const ts_socket sock, const char *data, size_t len, const TsOptions *o,
-                         long *sent, const Uint32 start) {
-    while (len > 0 && !SDL_AtomicGet(&s->stop)) {
+                         long *sent, const uint32_t start) {
+    while (len > 0 && !ffa_load(&s->stop)) {
         size_t n = len > 4096 ? 4096 : len;
         if (o->drop && *sent + (long)n > o->drop) n = (size_t)(o->drop - *sent);
         if (n == 0) return false;               // the planned drop
         if (o->bps > 0) {                        // wait until this chunk is due
-            const Uint32 due = start + (Uint32)((double)(*sent + (long)n) * 1000.0 / (double)o->bps);
-            while ((Sint32)(due - SDL_GetTicks()) > 0 && !SDL_AtomicGet(&s->stop)) SDL_Delay(5);
+            const uint32_t due = start + (uint32_t)((double)(*sent + (long)n) * 1000.0 / (double)o->bps);
+            while ((int32_t)(due - tc_ticks()) > 0 && !ffa_load(&s->stop)) ffa_sleep_ms(5);
         }
         if (!ts_send_all(sock, data, n)) return false;
         data += n;
         len -= n;
         *sent += (long)n;
     }
-    return !SDL_AtomicGet(&s->stop);
+    return !ffa_load(&s->stop);
 }
 
 typedef struct TsConn {
@@ -127,7 +127,7 @@ typedef struct TsConn {
 
 // Wait until the socket is readable, in steps that notice a stop. false on a stop or after timeout_ms.
 static bool ts_wait_readable(TsServer *s, const ts_socket sock, int timeout_ms) {
-    while (timeout_ms > 0 && !SDL_AtomicGet(&s->stop)) {
+    while (timeout_ms > 0 && !ffa_load(&s->stop)) {
         fd_set rd;
         FD_ZERO(&rd);
         FD_SET(sock, &rd);
@@ -164,7 +164,7 @@ static bool ts_header(const char *req, const char *name, char *out, const size_t
     const size_t nlen = strlen(name);
     for (const char *line = strstr(req, "\r\n"); line && line[2]; line = strstr(line + 2, "\r\n")) {
         const char *h = line + 2;
-        if (SDL_strncasecmp(h, name, nlen) == 0 && h[nlen] == ':') {
+        if (tc_strncasecmp(h, name, nlen) == 0 && h[nlen] == ':') {
             const char *v = h + nlen + 1;
             while (*v == ' ') v++;
             const char *end = strstr(v, "\r\n");
@@ -213,9 +213,9 @@ static void ts_serve_file(TsServer *s, const ts_socket sock, const char *name, c
     const bool ranged = ts_header(req, "Range", range, sizeof(range)) && sscanf(range, "bytes=%ld-%ld", &from, &to) >= 1;
     if (ranged) {
         if (to >= size || to < from) to = size - 1;
-        SDL_LockMutex(s->lock);
+        ffa_mutex_lock(s->lock);
         s->range_requests++;
-        SDL_UnlockMutex(s->lock);
+        ffa_mutex_unlock(s->lock);
     }
     if (from >= size && size > 0) {
         char h[128];
@@ -235,8 +235,8 @@ static void ts_serve_file(TsServer *s, const ts_socket sock, const char *name, c
         fseek(f, from, SEEK_SET);
         char buf[16384];
         long left = to - from + 1, sent = 0;
-        const Uint32 start = SDL_GetTicks();
-        while (left > 0 && !SDL_AtomicGet(&s->stop)) {
+        const uint32_t start = tc_ticks();
+        while (left > 0 && !ffa_load(&s->stop)) {
             const size_t want = left > (long)sizeof(buf) ? sizeof(buf) : (size_t)left;
             const size_t got = fread(buf, 1, want, f);
             if (!got || !ts_send_body(s, sock, buf, got, o, &sent, start)) break;
@@ -281,7 +281,7 @@ static void ts_serve_live(TsServer *s, const ts_socket sock, const char *name, c
     if (ts_send_all(sock, head, strlen(head))) {
         char buf[16384];
         long sent = 0, since_meta = 0, blocks = 0;
-        const Uint32 start = SDL_GetTicks();
+        const uint32_t start = tc_ticks();
         for (bool ok = true; ok;) {
             const size_t got = fread(buf, 1, sizeof(buf), f);
             if (!got) { rewind(f); continue; }
@@ -332,12 +332,12 @@ static int ts_connection(void *arg) {
     char method[16] = "", path[512] = "";
     if (sscanf(req, "%15s %511s", method, path) == 2) {
         ts_url_decode(path);
-        SDL_LockMutex(s->lock);
+        ffa_mutex_lock(s->lock);
         if (s->requests < 64) snprintf(s->paths[s->requests], sizeof(s->paths[0]), "%s", path);
         s->requests++;
         snprintf(s->last_path, sizeof(s->last_path), "%s", path);
         if (!ts_header(req, "User-Agent", s->last_user_agent, sizeof(s->last_user_agent))) s->last_user_agent[0] = '\0';
-        SDL_UnlockMutex(s->lock);
+        ffa_mutex_unlock(s->lock);
 
         char token[64];
         TsOptions o;
@@ -357,18 +357,18 @@ static int ts_connection(void *arg) {
             ts_reply(c->sock, "302 Found", loc, NULL);
         }
         else if (!strcmp(path, "/status/404")) ts_reply(c->sock, "404 Not Found", NULL, "not here");
-        else if (!strcmp(path, "/hang")) { while (!SDL_AtomicGet(&s->stop)) SDL_Delay(20); }
+        else if (!strcmp(path, "/hang")) { while (!ffa_load(&s->stop)) ffa_sleep_ms(20); }
         else ts_reply(c->sock, "404 Not Found", NULL, "unknown");
     }
     ts_closesocket(c->sock);
     free(c);
-    SDL_AtomicAdd(&s->active, -1);
+    ffa_fetch_add(&s->active, -1);
     return 0;
 }
 
 static int ts_accept_loop(void *arg) {
     TsServer *s = arg;
-    while (!SDL_AtomicGet(&s->stop)) {
+    while (!ffa_load(&s->stop)) {
         if (!ts_wait_readable(s, s->listener, 100)) continue;
         const ts_socket c = accept(s->listener, NULL, NULL);
 #ifdef SO_NOSIGPIPE
@@ -379,10 +379,10 @@ static int ts_accept_loop(void *arg) {
         if (!conn) { ts_closesocket(c); continue; }
         conn->server = s;
         conn->sock = c;
-        SDL_AtomicAdd(&s->active, 1);
-        SDL_Thread *t = SDL_CreateThread(ts_connection, "ts_conn", conn);
-        if (t) SDL_DetachThread(t);
-        else { SDL_AtomicAdd(&s->active, -1); ts_closesocket(c); free(conn); }
+        ffa_fetch_add(&s->active, 1);
+        FfThread *t = ffa_thread_create(ts_connection, "ts_conn", conn);
+        if (t) ffa_thread_detach(t);
+        else { ffa_fetch_add(&s->active, -1); ts_closesocket(c); free(conn); }
     }
     return 0;
 }
@@ -413,48 +413,48 @@ static ts_socket ts_listen(int *port) {
 static bool ts_start(TsServer *s, const char *root) {
     memset(s, 0, sizeof(*s));
     snprintf(s->root, sizeof(s->root), "%s", root);
-    s->lock = SDL_CreateMutex();
+    s->lock = ffa_mutex_create();
     s->listener = ts_listen(&s->port);
     if (!s->lock || s->listener == TS_BAD_SOCKET) return false;
-    s->thread = SDL_CreateThread(ts_accept_loop, "ts_accept", s);
+    s->thread = ffa_thread_create(ts_accept_loop, "ts_accept", s);
     return s->thread != NULL;
 }
 
 static void ts_stop(TsServer *s) {
-    SDL_AtomicSet(&s->stop, 1);
-    if (s->thread) SDL_WaitThread(s->thread, NULL);
-    for (int i = 0; i < 250 && SDL_AtomicGet(&s->active) > 0; i++) SDL_Delay(20); // connections notice the stop
+    ffa_store(&s->stop, 1);
+    if (s->thread) ffa_thread_join(s->thread);
+    for (int i = 0; i < 250 && ffa_load(&s->active) > 0; i++) ffa_sleep_ms(20); // connections notice the stop
     if (s->listener != TS_BAD_SOCKET) ts_closesocket(s->listener);
-    if (s->lock) SDL_DestroyMutex(s->lock);
+    if (s->lock) ffa_mutex_destroy(s->lock);
 }
 
 // How many requests asked for a path starting with `prefix`
 static int ts_count(TsServer *s, const char *prefix) {
     int n = 0;
-    SDL_LockMutex(s->lock);
+    ffa_mutex_lock(s->lock);
     for (int i = 0; i < s->requests && i < 64; i++)
         if (!strncmp(s->paths[i], prefix, strlen(prefix))) n++;
-    SDL_UnlockMutex(s->lock);
+    ffa_mutex_unlock(s->lock);
     return n;
 }
 
 static void ts_reset(TsServer *s) {
-    SDL_LockMutex(s->lock);
+    ffa_mutex_lock(s->lock);
     s->requests = s->range_requests = 0;
     s->last_path[0] = s->last_user_agent[0] = '\0';
-    SDL_UnlockMutex(s->lock);
+    ffa_mutex_unlock(s->lock);
 }
 
 // Copies of what the server recorded, taken under its lock
 static void ts_user_agent(TsServer *s, char *out, const size_t size) {
-    SDL_LockMutex(s->lock);
+    ffa_mutex_lock(s->lock);
     snprintf(out, size, "%s", s->last_user_agent);
-    SDL_UnlockMutex(s->lock);
+    ffa_mutex_unlock(s->lock);
 }
 static int ts_range_requests(TsServer *s) {
-    SDL_LockMutex(s->lock);
+    ffa_mutex_lock(s->lock);
     const int n = s->range_requests;
-    SDL_UnlockMutex(s->lock);
+    ffa_mutex_unlock(s->lock);
     return n;
 }
 

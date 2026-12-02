@@ -66,7 +66,7 @@ internal static unsafe partial class Lib
     private static IntPtr Open(string candidate, Assembly assembly, DllImportSearchPath? searchPath, StringBuilder tried)
     {
         var isPath = Path.IsPathRooted(candidate);
-        // Windows looks for a DLL's own dependencies (FFmpeg, SDL2) next to it only when its path uses backslashes;
+        // Windows looks for a DLL's own dependencies (FFmpeg, soxr) next to it only when its path uses backslashes;
         // paths from CMake or a script often have forward slashes
         if (isPath) candidate = Path.GetFullPath(candidate);
         if (isPath && !File.Exists(candidate))
@@ -82,7 +82,7 @@ internal static unsafe partial class Lib
             // A path is loaded as it is (Windows then looks for its DLLs next to it); a bare name goes through the runtime's probing
             if (!(isPath ? NativeLibrary.TryLoad(candidate, out h) : NativeLibrary.TryLoad(candidate, assembly, searchPath, out h)))
             {
-                tried.Append($"\n  {candidate}: could not be loaded (a dependency may be missing: FFmpeg, SDL2)");
+                tried.Append($"\n  {candidate}: could not be loaded (a dependency may be missing: FFmpeg, soxr)");
                 return IntPtr.Zero;
             }
         }

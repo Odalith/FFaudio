@@ -279,13 +279,13 @@ static void test_track_info_while_playing(void) {
 /* ---------- non-audio data must fail without running video decoders ---------- */
 
 // Messages of FFmpeg decoders (warning and worse), from any thread
-static SDL_atomic_t decoder_messages;
+static FfAtomic decoder_messages;
 
 static void watch_ffmpeg_log(void *ptr, int level, const char *fmt, va_list vl) {
     if (ptr && level <= AV_LOG_WARNING) {
         const AVClass *avc = *(const AVClass **)ptr;
         const AVClassCategory cat = avc && avc->get_category ? avc->get_category(ptr) : avc ? avc->category : 0;
-        if (cat == AV_CLASS_CATEGORY_DECODER) SDL_AtomicIncRef(&decoder_messages);
+        if (cat == AV_CLASS_CATEGORY_DECODER) ffa_fetch_add(&decoder_messages, 1);
     }
     av_log_default_callback(ptr, level, fmt, vl);
 }
@@ -304,11 +304,11 @@ static void test_ffmpeg_log_routed(void) {
     char msg[512] = "";
     int level = -1;
     for (int i = 0; i < 100 && !got; i++) {
-        SDL_LockMutex(tc_mutex);
+        ffa_mutex_lock(tc_mutex);
         got = tc_ffmpeg_log_level >= 0;
         snprintf(msg, sizeof(msg), "%s", tc_ffmpeg_log);
         level = tc_ffmpeg_log_level;
-        SDL_UnlockMutex(tc_mutex);
+        ffa_mutex_unlock(tc_mutex);
         if (!got) tc_sleep_ms(20);
     }
     printf("   routed: [%d] %s\n", level, msg);
@@ -319,35 +319,35 @@ static void test_ffmpeg_log_routed(void) {
 // FFmpeg logs from threads that are not the player's (gain-scan workers, au_probe() on an application thread, the
 // application's own FFmpeg) while au_shutdown() frees the player: ff_log() used to read the player without the
 // lifecycle lock and could post to freed memory (ASan, TSan)
-static SDL_atomic_t logger_stop;
+static FfAtomic logger_stop;
 
 static int logger_main(void *arg) {
     (void)arg;
     const AVClass *ctx = &probe_class;
-    while (!SDL_AtomicGet(&logger_stop)) {
+    while (!ffa_load(&logger_stop)) {
         av_log(&ctx, AV_LOG_ERROR, "from another thread\n");
-        SDL_Delay(1);
+        ffa_sleep_ms(1);
     }
     return 0;
 }
 
 static void test_ffmpeg_log_during_shutdown(void) {
-    SDL_AtomicSet(&logger_stop, 0);
-    SDL_Thread *logger = SDL_CreateThread(logger_main, "logger", NULL);
+    ffa_store(&logger_stop, 0);
+    FfThread *logger = ffa_thread_create(logger_main, "logger", NULL);
     REQUIRE(logger);
     for (int i = 0; i < 30; i++) {
         REQUIRE(tc_init_player(0) == 0);
         tc_sleep_ms(5);
         au_shutdown();
     }
-    SDL_AtomicSet(&logger_stop, 1);
-    SDL_WaitThread(logger, NULL);
+    ffa_store(&logger_stop, 1);
+    ffa_thread_join(logger);
 }
 
 static void test_non_audio_opens_no_decoder(void) {
     // not_audio.bin is damaged JPEG data, detected as a raw video stream like encrypted cache files often are.
     // Probing it used to open the video decoder, which printed warnings ("[vvc] SPS id 9 not available", ...).
-    SDL_AtomicSet(&decoder_messages, 0);
+    ffa_store(&decoder_messages, 0);
     av_log_set_callback(watch_ffmpeg_log);
     av_log_set_level(AV_LOG_WARNING);
 
@@ -364,8 +364,8 @@ static void test_non_audio_opens_no_decoder(void) {
     CHECK(tc_snapshot().eof_error == 1);
     au_shutdown();
 
-    printf("   decoder messages: %d\n", SDL_AtomicGet(&decoder_messages));
-    CHECK(SDL_AtomicGet(&decoder_messages) == 0);
+    printf("   decoder messages: %d\n", ffa_load(&decoder_messages));
+    CHECK(ffa_load(&decoder_messages) == 0);
     av_log_set_callback(av_log_default_callback);
     av_log_set_level(AV_LOG_ERROR);
 }

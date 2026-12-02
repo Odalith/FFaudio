@@ -124,7 +124,7 @@ static void test_sort(void) {
 
     // Many entries: adding, sorting and finding stay quick
     pl = au_playlist_create();
-    const Uint32 t0 = SDL_GetTicks();
+    const uint32_t t0 = tc_ticks();
     for (int i = 0; i < 100000; i++) {
         char path[64];
         snprintf(path, sizeof(path), "/music/song %d.flac", (i * 7919) % 100000);
@@ -133,7 +133,7 @@ static void test_sort(void) {
     CHECK(au_playlist_sort(pl, AU_SORT_TITLE, false) == AU_OK);
     bool found = true;
     for (int i = 0; i < 100000; i += 7) found = found && au_playlist_index_of(pl, id_at(pl, i)) == i;
-    const Uint32 took = SDL_GetTicks() - t0;
+    const uint32_t took = tc_ticks() - t0;
     printf("   100000 entries added, sorted and found in %u ms\n", took);
     CHECK(found && !strcmp(au_playlist_at(pl, 2)->path, "/music/song 2.flac") && took < 5000);
     au_playlist_free(pl);
@@ -373,7 +373,7 @@ static void test_new_playlist(void) {
 //| Played by the player                                |
 //+-----------------------------------------------------+
 
-static SDL_mutex *pq_lock;
+static FfMutex *pq_lock;
 static AuPlayQueue *pq;
 static int32_t pq_queued_handle;
 static int64_t pq_queued_id;
@@ -393,7 +393,7 @@ static void queue_next_locked(void) {
 
 static void pq_event(const AuEvent *ev, void *user) {
     (void)user;
-    SDL_LockMutex(pq_lock);
+    ffa_mutex_lock(pq_lock);
     if (ev->type == AU_EVENT_PREPARE_NEXT) queue_next_locked();
     else if (ev->type == AU_EVENT_TRACK_STARTED && ev->handle == pq_queued_handle) {
         au_play_queue_set_current(pq, pq_queued_id);
@@ -402,34 +402,34 @@ static void pq_event(const AuEvent *ev, void *user) {
         queue_next_locked();   // the next one right away (the prepare-next lead is longer than these tracks)
     }
     else if (ev->type == AU_EVENT_TRACK_ENDED) pq_ended++;
-    SDL_UnlockMutex(pq_lock);
+    ffa_mutex_unlock(pq_lock);
 }
 
 static void test_played_by_the_player(void) {
-    pq_lock = SDL_CreateMutex();
+    pq_lock = ffa_mutex_create();
     REQUIRE(au_init("test_play_queue", pq_event, NULL) == AU_OK);
     AuPlaylist *pl = au_playlist_create();
     const char *files[] = { "s44_stereo.flac", "join_a.flac", "s48_stereo.mp3", "join_b.flac" };
     for (int i = 0; i < 4; i++) au_playlist_add(pl, -1, fx(files[i]));
     au_playlist_set_range(pl, id_at(pl, 1), 0.25, 0.5);
-    SDL_LockMutex(pq_lock);
+    ffa_mutex_lock(pq_lock);
     pq = make_queue(pl, 0);
     const int64_t pick = au_playlist_add(au_play_queue_up_next(pq), -1, fx("s44_mono.wav"));
     const AuPlaylistEntry *first = au_play_queue_peek_next(pq);
     pq_queued_id = first->id;
     pq_queued_handle = au_play(first->path, NULL);
-    SDL_UnlockMutex(pq_lock);
+    ffa_mutex_unlock(pq_lock);
 
-    const Uint32 t0 = SDL_GetTicks();
-    while (SDL_GetTicks() - t0 < 20000) {
-        SDL_LockMutex(pq_lock);
+    const uint32_t t0 = tc_ticks();
+    while (tc_ticks() - t0 < 20000) {
+        ffa_mutex_lock(pq_lock);
         const bool done = pq_ended >= 5;
-        SDL_UnlockMutex(pq_lock);
+        ffa_mutex_unlock(pq_lock);
         if (done) break;
-        SDL_Delay(50);
+        ffa_sleep_ms(50);
     }
-    SDL_LockMutex(pq_lock);
-    printf("   %d started, %d ended in %u ms\n", pq_n_started, pq_ended, SDL_GetTicks() - t0);
+    ffa_mutex_lock(pq_lock);
+    printf("   %d started, %d ended in %u ms\n", pq_n_started, pq_ended, tc_ticks() - t0);
     CHECK(pq_n_started == 5 && pq_ended == 5);
     // Up next first, then the playlist in order
     CHECK(pq_started[0] == pick);
@@ -437,10 +437,10 @@ static void test_played_by_the_player(void) {
     CHECK(au_play_queue_history_count(pq) == 4 && au_play_queue_peek_next(pq) == NULL);
     au_play_queue_free(pq);
     pq = NULL;
-    SDL_UnlockMutex(pq_lock);
+    ffa_mutex_unlock(pq_lock);
     au_shutdown();
     au_playlist_free(pl);
-    SDL_DestroyMutex(pq_lock);
+    ffa_mutex_destroy(pq_lock);
 }
 
 int main(int argc, char **argv) {
