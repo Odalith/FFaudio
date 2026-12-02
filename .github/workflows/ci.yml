@@ -68,6 +68,13 @@ jobs:
             sanitizer: none
             chaos: ON
             experimental: true
+          # No SDL at all (FFAUDIO_SDL=OFF, SDL not installed): every suite runs on the application output
+          - name: application
+            build_type: RelWithDebInfo
+            sanitizer: none
+            chaos: OFF
+            experimental: false
+            sdl: "OFF"
           # GitHub's arm64 runners (free for public repositories): the platform of the linux-arm64 archive
           - name: arm64
             build_type: RelWithDebInfo
@@ -104,7 +111,7 @@ jobs:
           mkdir -p ~/apt-cache/partial
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-cache" \
-            ninja-build ffmpeg flac libsdl2-dev \
+            ninja-build ffmpeg flac ${{ matrix.sdl == 'OFF' && ' ' || 'libsdl2-dev' }} \
             libavcodec-dev libavformat-dev libavfilter-dev libavutil-dev libswresample-dev
           # apt leaves root-owned files behind; the cache action needs to read them
           sudo rm -f ~/apt-cache/lock
@@ -130,6 +137,7 @@ jobs:
           -DFFAUDIO_SANITIZER=${{ matrix.sanitizer }}
           ${{ matrix.name == 'release' && '-DPython3_EXECUTABLE=/home/runner/pyenv/bin/python' || '' }}
           -DFFAUDIO_CHAOS=${{ matrix.chaos }}
+          -DFFAUDIO_SDL=${{ matrix.sdl || 'AUTO' }}
           -DFFAUDIO_REQUIRE_TESTS=ON
           -DCMAKE_INSTALL_PREFIX=$PWD/stage
 
@@ -138,7 +146,7 @@ jobs:
 
       # A test that CMake leaves out because a tool is missing would pass by not running
       - name: The bindings' tests are there
-        if: matrix.sanitizer == 'none'
+        if: matrix.sanitizer == 'none' && matrix.sdl != 'OFF'
         run: |
           ctest --test-dir build -N | grep csharp_bindings > /dev/null || { echo "::error::csharp_bindings is not registered (no .NET SDK found)"; exit 1; }
           ctest --test-dir build -N | grep python_bindings > /dev/null || { echo "::error::python_bindings is not registered"; exit 1; }
@@ -164,8 +172,13 @@ jobs:
         run: scripts/dev/ci_backtraces.sh build "$RUNNER_TEMP"
 
       - name: Exported functions (abi/ffaudio.symbols)
-        if: matrix.name == 'release'
+        if: matrix.name == 'release' || matrix.name == 'application'
         run: scripts/dev/check_symbols.sh build/libffaudio.so
+
+      - name: No SDL in the library
+        if: matrix.name == 'application'
+        run: |
+          if readelf -d build/libffaudio.so | grep -i sdl; then echo "::error::libffaudio needs SDL"; exit 1; fi
 
       # An application's view: the installed headers from C and C++, through find_package and pkg-config
       - name: Consumer

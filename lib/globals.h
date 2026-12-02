@@ -294,6 +294,9 @@ typedef struct TrackState {
     // ---- status published by the worker threads ----
     FfAtomic opened;                    // atomics.h: 1 once the stream is open and the range is set (and fixed)
     FfAtomic eos_serial;                // atomics.h: serial whose last frame is in the ring, -1 = none
+    FfAtomic seek_gen;                  // seek requests so far (bumped under seek_mutex with the request)
+    FfAtomic seek_gen_done;             // the requests the read side has acted on (process_seek_request())
+    int32_t seek_gen_taken;             // read side: seek_gen when it took the requests
     FfAtomic loops_remaining;       // -1 infinite, 0 none
     FfAtomic loops_started;         // read side: loops it has seeked back for (the callback reports each once)
     FfAtomic filter_reconfigure;    // 1 = rebuild the convert graph before the next frame (device changed)
@@ -424,6 +427,7 @@ typedef enum MsgType {
     CMD_GAIN_CACHE_CHANGED,
     CMD_UPDATE_TRACK_FILTERS,
     CMD_FILTER_COMMAND,
+    CMD_SYNC,                       // answered (msg->done) at the end of a round that leaves no message waiting
     CMD_SHUTDOWN,
     MSG_LOG,
     MSG_TRACK_OPENED,
@@ -606,6 +610,11 @@ void ff_log(enum AU_LOG_LEVEL level, const char *fmt, ...);
 void ff_request_tap(struct AudioPlayer *ap);
 // The player, NULL without one; like au_get_status(), a getter may not race au_shutdown()
 struct AudioPlayer *ff_player(void);
+// Whether the calling thread is the player's control thread (a callback)
+bool ff_on_control_thread(const struct AudioPlayer *ap);
+// Wait until the control thread has finished a round that leaves no message waiting: every command posted before,
+// and what callbacks posted in reply, is applied. `done` is the caller's semaphore. Not on the control thread.
+int ff_control_sync(struct AudioPlayer *ap, FfSem *done);
 void ff_post_track_msg(MsgType type, int32_t handle, double d);
 // Publish a track's info (copied) or gain for au_track_info() / au_track_gain_db(); any thread
 void ff_publish_info(struct AudioPlayer *ap, int32_t handle, const AuMediaInfo *info);

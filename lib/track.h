@@ -80,6 +80,13 @@ int track_pull(TrackState *t, float *dst, int frames, int rate, int channels, bo
 // audio callback: whether decoded audio is waiting to be played
 bool track_has_audio(TrackState *t, int rate, int channels);
 
+// The renderer (offline), the output's lock held: whether the track can give `frames` without an underrun (decoded,
+// after any seek asked for), or has reached its end or stopped. Drops stale audio like track_drop_stale().
+bool track_offline_ready(TrackState *t, int frames, int rate, int channels);
+
+// Any thread: wake the worker if it waits for room in its ring (after an offline render took audio)
+void track_wake_producer(TrackState *t);
+
 // audio callback: drop audio the mixer can not play (from before a seek, or for another output format)
 void track_drop_stale(TrackState *t, int rate, int channels);
 

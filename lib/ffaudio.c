@@ -87,6 +87,19 @@ static bool on_control_thread(const AudioPlayer *ap) {
     return ap->control_thread_id && ffa_thread_self() == ap->control_thread_id;
 }
 
+bool ff_on_control_thread(const AudioPlayer *ap) {
+    return on_control_thread(ap);
+}
+
+int ff_control_sync(AudioPlayer *ap, FfSem *done) {
+    Msg *m = msg_new(CMD_SYNC);
+    if (!m) return AU_ERR_NO_MEMORY;
+    m->done = done;
+    msg_post(ap, m);
+    ffa_sem_wait(done);
+    return ffa_load(&ap->shutting_down) ? AU_ERR_NOT_INITIALIZED : AU_OK;
+}
+
 // Held while audio_player is cleared in au_shutdown() and while the ReplayGain cache (usable from any thread,
 // at any time) posts to the player, so a cache update racing with au_shutdown() never touches a freed player.
 static FfMutex *lifecycle_mutex_ptr = NULL;
@@ -751,6 +764,7 @@ static int reopen_output(AudioPlayer *ap, const bool use_default, const char *na
     output_close(ap);
 
     int ret = output_open(ap, use_default, name, index);
+    if (ret == AU_ERR_NOTHING_TO_DO) return AU_OK;   // the backend opens it later by itself (OUTPUT_REOPEN)
     bool fell_back = false;
     if (ret < 0 && !use_default) {
         ff_log(AU_LOG_ERROR, "Failed to open audio device '%s', trying the default device", name ? name : "?");
@@ -1193,6 +1207,9 @@ static void housekeeping(AudioPlayer *ap) {
         ap->audio_device_index = -1;
         reopen_output(ap, true, NULL, -1);
     }
+    // The output should be open in another format (the application output: a render in a new format)
+    if (device_news & OUTPUT_REOPEN)
+        reopen_output(ap, ap->use_default_device, ap->audio_device_name, ap->audio_device_index);
     // SDL2 only reports the removal of the open device, so the list is also compared every few seconds
     if (check_devices || ffa_ticks_ms() - ap->devices_checked_at >= DEVICE_POLL_MS)
         check_device_list(ap);
@@ -1246,6 +1263,7 @@ static bool handle_msg(AudioPlayer *ap, Msg *msg) {
                 if (!ap->tracks[i]->ended)
                     track_update_gain(ap->tracks[i], false);
             break;
+        case CMD_SYNC:             break;   // kept by the control loop until a round leaves nothing waiting
         case CMD_SHUTDOWN:         return false;
         case MSG_LOG:
             note_add_owned((AuEvent){ .type = AU_EVENT_LOG,
@@ -1290,6 +1308,7 @@ static int control_thread(void *arg) {
     // waits for it (an id read from the creating side could be missing when a callback first runs)
     ap->control_thread_id = ffa_thread_self();
     ffa_sem_post(ap->started_sem);
+    Msg *syncs = NULL;   // CMD_SYNC requests waiting for a round that leaves no message behind
 
     while (!shutdown_msg) {
         ffa_sem_wait_ms(ap->wake_sem, ap->n_tracks || ap->n_dying ? CONTROL_PLAYING_MS : CONTROL_IDLE_MS);
@@ -1310,6 +1329,11 @@ static int control_thread(void *arg) {
                 msg_free(msg);
                 continue;
             }
+            if (msg->type == CMD_SYNC) {
+                msg->next = syncs;
+                syncs = msg;
+                continue;
+            }
             if (!handle_msg(ap, msg)) {
                 shutdown_msg = msg;
                 continue;
@@ -1325,6 +1349,21 @@ static int control_thread(void *arg) {
             process_mixer_events(ap);
             dispatch_notes(ap);
             destroy_ended_tracks(ap);
+        }
+        if (syncs) {
+            // Done when nothing was posted meanwhile (by the callbacks above, say); else the next round answers them
+            ffa_mutex_lock(ap->msg_mutex);
+            const bool settled = ap->msg_head == NULL;
+            ffa_mutex_unlock(ap->msg_mutex);
+            if (settled || shutdown_msg) {
+                if (shutdown_msg) ffa_store(&ap->shutting_down, 1);
+                while (syncs) {
+                    Msg *m = syncs;
+                    syncs = m->next;
+                    finish_sync(m);
+                    msg_free(m);
+                }
+            }
         }
     }
 
@@ -1384,13 +1423,57 @@ static void early_log(const AuEventFn on_event, void *user_data, const char *mes
     else events_push(&e);
 }
 
+//+-----------------------------------------------------+
+//| Hints                                               |
+//+-----------------------------------------------------+
+
+// Options fixed for a player's lifetime, set before au_init() (process-wide, kept across players, as SDL's hints)
+static bool hint_output_application = false;   // AU_HINT_OUTPUT; under the lifecycle lock
+
+int au_set_hint(const char *name, const char *value) {
+    if (!name) return AU_ERR_INVALID_ARGUMENT;
+    if (strcmp(name, AU_HINT_OUTPUT) != 0) return AU_ERR_INVALID_ARGUMENT;
+    bool application;
+    if (!value || strcmp(value, "device") == 0) application = false;
+    else if (strcmp(value, "application") == 0) application = true;
+    else return AU_ERR_INVALID_ARGUMENT;
+    FfMutex *lock = lifecycle_mutex();
+    if (!lock) return AU_ERR_NO_MEMORY;
+    ffa_mutex_lock(lock);
+    const bool running = audio_player != NULL;
+    if (!running) hint_output_application = application;
+    ffa_mutex_unlock(lock);
+    return running ? AU_ERR_ALREADY_INITIALIZED : AU_OK;
+}
+
+// The output the hints ask for; NULL when this build has none of that kind
+static const OutputBackend *chosen_output(void) {
+    FfMutex *lock = lifecycle_mutex();
+    ffa_mutex_lock(lock);
+    const bool application = hint_output_application;
+    ffa_mutex_unlock(lock);
+    if (application) return &output_app;
+#if defined(FFAUDIO_HAVE_SDL2)
+    return &output_sdl2;
+#else
+    return NULL;
+#endif
+}
+
 int au_init(const char *app_name, const AuEventFn on_event, void *user_data) {
     if (audio_player) return AU_ERR_ALREADY_INITIALIZED;
+    const OutputBackend *output = chosen_output();
+    if (!output) {
+        events_open();   // a polling application can read why
+        early_log(on_event, user_data, "This build of ffaudio has no audio device output (built without SDL): set "
+                                       "AU_HINT_OUTPUT to \"application\" and take the audio with au_render()");
+        return AU_ERR_UNSUPPORTED;
+    }
 
     AudioPlayer *ap = av_mallocz(sizeof(AudioPlayer));
     if (!ap) return AU_ERR_NO_MEMORY;
     int fail_code = AU_ERR_SDL;
-    ap->output = &output_sdl2;   // first: lock_mixer() goes through it (a no-op until a device is open)
+    ap->output = output;   // first: lock_mixer() goes through it
     ap->saved_log_level = av_log_get_level();
 
     // The defaults of the settings: each has a setter
@@ -1513,6 +1596,7 @@ int au_shutdown(void) {
 int au_set_device(const char *name) {
     AudioPlayer *ap = audio_player;
     if (!ap) return AU_ERR_NOT_INITIALIZED;
+    if (ap->output == &output_app) return AU_ERR_UNSUPPORTED;
     if (name && !name[0]) return AU_ERR_INVALID_ARGUMENT;
     ffa_fetch_add(&ap->request_count, 1);
 
@@ -1526,6 +1610,7 @@ int au_set_device(const char *name) {
 int au_open_device(void) {
     AudioPlayer *ap = audio_player;
     if (!ap) return AU_ERR_NOT_INITIALIZED;
+    if (ap->output == &output_app) return AU_ERR_UNSUPPORTED;   // the first render opens it, in its format
     Msg *m = msg_new(CMD_OPEN_DEVICE);
     if (!m) return AU_ERR_NO_MEMORY;
     msg_post(ap, m);
@@ -1903,6 +1988,7 @@ int au_set_muted(const bool muted) {
 int au_set_output_format(const int channels, const int sample_rate) {
     AudioPlayer *ap = audio_player;
     if (!ap) return AU_ERR_NOT_INITIALIZED;
+    if (ap->output == &output_app) return AU_ERR_UNSUPPORTED;   // the format comes with each render
     if (!valid_output_format(channels, sample_rate)) return AU_ERR_INVALID_ARGUMENT;
     return post_simple(CMD_SET_OUTPUT_FORMAT, channels, sample_rate, false);   // the rate travels in d
 }

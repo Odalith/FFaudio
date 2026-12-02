@@ -141,6 +141,7 @@ static void test_prepare_next_setter(void) {
 
 // au_set_output_format(): the device is opened again in the new format, and playback continues
 static void test_output_format_setter(void) {
+    TC_DEVICE_ONLY();
     CHECK(au_set_output_format(9, 0) == AU_ERR_INVALID_ARGUMENT);
     CHECK(au_set_output_format(-1, 0) == AU_ERR_INVALID_ARGUMENT);
     CHECK(au_set_output_format(2, 7999) == AU_ERR_INVALID_ARGUMENT);
@@ -280,6 +281,7 @@ static int meter_reader(void *arg) {
 }
 
 static void test_meters_during_format_changes(void) {
+    TC_DEVICE_ONLY();
     int reads = 0;
     ffa_store(&meter_stop, 0);
     FfThread *th = ffa_thread_create(meter_reader, "meter_reader", &reads);

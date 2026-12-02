@@ -426,6 +426,7 @@ void track_request_seek(TrackState *t, double seconds) {
     t->seek_pos = seconds;
     t->seek_req = true;
     t->pending_seek_percent = -1;
+    ffa_fetch_add(&t->seek_gen, 1);
     ffa_store(&t->seek_pending, 1);
     ffa_mutex_unlock(t->seek_mutex);
     wake_read_side(t);
@@ -437,6 +438,7 @@ void track_request_seek_percent(TrackState *t, const double percent) {
     // Resolved by the read side, which knows the duration once the file is open
     ffa_mutex_lock(t->seek_mutex);
     t->pending_seek_percent = percent;
+    ffa_fetch_add(&t->seek_gen, 1);
     ffa_store(&t->seek_pending, 1);
     ffa_mutex_unlock(t->seek_mutex);
     wake_read_side(t);
@@ -674,9 +676,10 @@ static DemuxEnd handle_demux_end(TrackState *t) {
 }
 
 // A pending seek request, done by whoever reads (the worker for local files, the reader for streams)
-static void process_seek_request(TrackState *t) {
+static void take_and_seek(TrackState *t) {
     CHAOS("process_seek_request");
     ffa_mutex_lock(t->seek_mutex);
+    t->seek_gen_taken = ffa_load(&t->seek_gen);   // the requests taken below (a later one bumps it again)
     bool fraction_ignored = false;
     if (t->pending_seek_percent >= 0) {
         if (t->duration_s >= 0) {
@@ -742,6 +745,14 @@ static void process_seek_request(TrackState *t) {
     ffa_store(&t->read_ended, 0);
     t->read_errors = 0;
     ff_post_track_msg(MSG_TRACK_SEEKED, t->handle, seek_pos);
+}
+
+// The requests taken are acted on (the seek done, with its new serial, or ignored): an offline render no longer waits
+// for them (track_offline_ready())
+static void process_seek_request(TrackState *t) {
+    take_and_seek(t);
+    ffa_store_release(&t->seek_gen_done, t->seek_gen_taken);
+    output_audio_ready(t->ap);
 }
 
 // After a packet of the audio stream: false when it is well past the end of the range. The trimmer ends local files
@@ -955,6 +966,7 @@ static void fail_track(TrackState *t) {
     CHAOS("fail_track");
     ffa_store(&t->had_error, 1);
     ffa_store_release(&t->eos_serial, packet_queue_serial(&t->audio_queue));
+    output_audio_ready(t->ap);
     CHAOS("eos stored, failure not posted");
     ff_post_track_msg(MSG_TRACK_FAILED, t->handle, 0);
 }
@@ -1103,6 +1115,7 @@ end:
     // Last: from here on the control thread may join this thread without waiting, and free the track
     const int32_t handle = t->handle;
     ffa_store(&t->worker_exited, 1);
+    output_audio_ready(t->ap);
     ff_post_track_msg(MSG_TRACK_EXITED, handle, 0);
     return 0;
 }
@@ -1164,6 +1177,10 @@ static void wake_producer(TrackState *t) {
     ffa_mutex_lock(t->ring_mutex);
     ffa_cond_signal(t->ring_cond);
     ffa_mutex_unlock(t->ring_mutex);
+}
+
+void track_wake_producer(TrackState *t) {
+    wake_producer(t);
 }
 
 // Storage for DECODED_BUFFER_SECONDS of the output format plus a chunk. Another device that needs more (more channels,
@@ -1241,6 +1258,7 @@ static int queue_frame(TrackState *t, AVFrame *frame, const AVRational tb, const
                                   .pts = isnan(pts) ? NAN : pts + (double)done / frame->sample_rate * speed,
                                   .speed = speed };
         ring_write(&t->ring, src + (size_t)done * channels, n, &info);
+        output_audio_ready(t->ap);
         done += n;
     }
     av_frame_unref(frame);
@@ -1619,6 +1637,7 @@ static void decode_loop(TrackState *t) {
                 }
                 ended_serial = serial;
                 ffa_store_release(&t->eos_serial, serial); // after the last frames are in the ring
+                output_audio_ready(t->ap);
                 CHAOS("decoder drained: eos stored");
             }
             continue;
@@ -1686,6 +1705,7 @@ static void decode_loop(TrackState *t) {
         if (ret == AVERROR_EOF) {
             ended_serial = serial;
             ffa_store_release(&t->eos_serial, serial);
+            output_audio_ready(t->ap);
         }
     }
 
@@ -1771,6 +1791,21 @@ bool track_ready(TrackState *t, const int rate, const int channels) {
     return ended || ring_has_frames(&t->ring, (uint32_t)(rate / START_PREFILL_DIVISOR));
 }
 
+/* RT-END */
+
+bool track_offline_ready(TrackState *t, const int frames, const int rate, const int channels) {
+    if (ffa_load(&t->worker_exited)) return true;                        // nothing more will come
+    if (ffa_load(&t->seek_gen) != ffa_load_acquire(&t->seek_gen_done)) return false;   // a seek not done yet
+    if (ffa_load(&t->buffering)) return false;                           // a stream filling its buffer
+    const int serial = packet_queue_serial(&t->audio_queue);
+    const bool ended = ffa_load_acquire(&t->eos_serial) == serial;      // before the ring, as in track_pull()
+    drop_stale(t, serial, rate, channels);
+    uint32_t need = (uint32_t)FFMAX(frames, 1);
+    if (!t->started) need = FFMAX(need, (uint32_t)(rate / START_PREFILL_DIVISOR));   // what track_ready() wants
+    return ring_has_frames(&t->ring, need) || ended;
+}
+
+/* RT-BEGIN: runs on the audio callback (docs/threading.md, "Real-time rules"; scripts/dev/rt_lint.sh) */
 int track_pull(TrackState *t, float *dst, const int frames, const int rate, const int channels, bool *eos, bool *looped) {
     CHAOS_RT("track_pull");
     int written = 0;

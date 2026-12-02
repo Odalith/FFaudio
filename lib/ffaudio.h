@@ -269,6 +269,23 @@ extern "C" {
     FFAUDIO_API int au_play_options_set_http_headers(AuPlayOptions *options, const char *headers);
 
     //+-----------------------------------------------------+
+    //| Hints                                               |
+    //+-----------------------------------------------------+
+    // Options fixed for a player's lifetime, set before au_init() (like SDL's hints). They are process-wide and stay
+    // set for later players; NULL sets a hint back to its default. au_set_hint() returns AU_ERR_INVALID_ARGUMENT for
+    // an unknown name or value and AU_ERR_ALREADY_INITIALIZED (changing nothing) while a player runs. They are not
+    // read from the environment. Since 4.3.
+
+    // Where the audio goes:
+    //   "device"       (default) the system's audio device, through SDL
+    //   "application"  no device: the application takes the mix with au_render() or au_render_offline() and plays,
+    //                  records or processes it itself (its own audio engine or device, an export to a file)
+    // au_init() returns AU_ERR_UNSUPPORTED for "device" in a build without SDL (FFAUDIO_SDL=OFF).
+    #define AU_HINT_OUTPUT "FFAUDIO_OUTPUT"
+
+    FFAUDIO_API int au_set_hint(const char *name, const char *value);
+
+    //+-----------------------------------------------------+
     //| Lifetime                                            |
     //+-----------------------------------------------------+
 
@@ -316,6 +333,47 @@ extern "C" {
     // tell, otherwise "System default"). "" when no device is open. Returns the length, or AU_ERR_INVALID_ARGUMENT
     // if buf is too small.
     FFAUDIO_API int au_get_device_name(char *buf, size_t size);
+
+    //+-----------------------------------------------------+
+    //| Application output (AU_HINT_OUTPUT "application")   |
+    //+-----------------------------------------------------+
+    // The application takes the mix itself: everything the player does (gapless, crossfades, ReplayGain, filters,
+    // volume, the meters) is in it, as interleaved float samples (-1..1; volumes above 1 can exceed it) in SDL's
+    // channel order for the count: FL FR, then FL FR FC LFE BL BR SL SR (6: FL FR FC LFE SL SR; 3: FL FR LFE;
+    // 4: FL FR BL BR; 5: FL FR LFE BL BR).
+    //
+    // The format is the render call's (channels 1..8, sample_rate 8000..384000): the first call opens the output in
+    // it, a call in another format switches to it (the tracks follow as on a device change; AU_EVENT_DEVICE with the
+    // name "" reports each open). Until the output runs in a call's format, au_render() gives silence and
+    // au_render_offline() waits. au_set_device(), au_open_device() and au_set_output_format() return
+    // AU_ERR_UNSUPPORTED here, au_list_devices() lists none.
+    //
+    // One thread renders at a time (another gets AU_ERR_WRONG_THREAD); none may render while au_shutdown() runs (as
+    // with the getters). Both return AU_ERR_UNSUPPORTED with the device output, AU_ERR_NOT_INITIALIZED without a
+    // player and AU_ERR_INVALID_ARGUMENT for a format out of range, frames < 0 or out == NULL. Since 4.3.
+
+    // Real time, for the application's audio callback: fills out with `frames` frames and returns at once. It never
+    // waits for decoding, the network or the control thread, never allocates and never does I/O; what is not decoded
+    // yet is silence, as a device underrun would be. It takes the player's mixer lock, which the control thread holds
+    // only for short slot changes (as SDL holds its device lock around its callback; it lends a lower-priority holder
+    // its priority where the system can). Returns `frames`: silence while nothing plays or the format changes.
+    FFAUDIO_API int au_render(float *out, int frames, int channels, int sample_rate);
+
+    // As fast as decoding goes, for exports and processing: first the control thread handles every command posted
+    // before the call, and what callbacks do in reply (an au_queue() on AU_EVENT_PREPARE_NEXT), at the start and every
+    // 1024 frames of output; then each chunk waits until the tracks it plays have it decoded. No underrun silence, so
+    // the same commands give the same output, whatever the buffer sizes. Returns the frames that hold audio: `frames`,
+    // fewer at the end of the last track, 0 when nothing plays (no track, or paused); out is filled in full (silence
+    // after the end). A polling application handles its events between calls, which then should not be longer than
+    // au_set_prepare_next()'s lead, or the next track comes late. Not from a callback (AU_ERR_WRONG_THREAD): it
+    // waits for the control thread. A track that waits for a stream that never delivers makes it wait (au_stop()
+    // from another thread ends that).
+    FFAUDIO_API int au_render_offline(float *out, int frames, int channels, int sample_rate);
+
+    // How long the application's audio takes from au_render() to the listener (its own buffers and device), 0..10 s;
+    // default 0. Positions (au_get_status()) and the level meters then follow what is heard. AU_ERR_UNSUPPORTED with
+    // the device output (SDL's own buffering is accounted for there).
+    FFAUDIO_API int au_set_render_latency(double seconds);
 
     //+-----------------------------------------------------+
     //| Playback                                            |

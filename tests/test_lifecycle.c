@@ -82,6 +82,7 @@ static void test_reinit(void) {
 }
 
 static void test_device_name_and_no_spurious_changes(void) {
+    TC_DEVICE_ONLY();
     char name[256];
     CHECK(au_get_device_name(name, sizeof(name)) == AU_ERR_NOT_INITIALIZED);
     REQUIRE(tc_init_player(0) == 0);
@@ -297,6 +298,7 @@ static void test_wait_ends_with_shutdown(void) {
 // The device opens when it is needed, with the settings made until then: one AU_EVENT_DEVICE, in the format asked for
 // (au_init() used to open the default device at once, and every format or device setter opened it again)
 static void test_device_opens_lazily(void) {
+    TC_DEVICE_ONLY();
     REQUIRE(au_init("ffaudio-tests", NULL, NULL) == AU_OK);
     tc_sleep_ms(300);
     AuEvent e;
@@ -336,6 +338,7 @@ static void test_device_opens_lazily(void) {
 // A failed au_init() (here: an audio driver that does not exist) leaves nothing behind (ASan checks for leaks): a
 // polling application can read why it failed, and the next au_init() works
 static void test_failed_init(void) {
+    TC_DEVICE_ONLY();
     char driver[64];
     snprintf(driver, sizeof(driver), "%s", getenv("SDL_AUDIODRIVER") ? getenv("SDL_AUDIODRIVER") : "dummy");
     tc_setenv("SDL_AUDIODRIVER", "no_such_driver");

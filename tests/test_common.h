@@ -1,6 +1,8 @@
 /*
  * Shared helpers for the headless ffaudio test suite.
- * Tests run with SDL_AUDIODRIVER=dummy (set by CTest) so no sound hardware is needed.
+ * Tests run with SDL_AUDIODRIVER=dummy (set by CTest) so no sound hardware is needed. With
+ * FFAUDIO_TEST_BACKEND=application they run on the application output instead (see "the application output as a
+ * test device" below).
  */
 #ifndef FFAUDIO_TEST_COMMON_H
 #define FFAUDIO_TEST_COMMON_H
@@ -281,6 +283,87 @@ static void tc_sleep_ms(uint32_t ms) { ffa_sleep_ms(ms); }
 static int tc_output_channels = 0;
 static int tc_output_rate = 0;
 
+/* ---------- the application output as a test device ---------- */
+
+// FFAUDIO_TEST_BACKEND=application runs the suite on the application output (AU_HINT_OUTPUT "application"): a thread
+// takes the mix with au_render() at real-time pace, as SDL's dummy driver plays, and writes it to
+// SDL_AUDIO_DISK_OUTPUT_FILE when the disk driver is asked for, as SDL's disk driver does (the tests that capture the
+// output read that file). It starts with every au_init() and stops before every au_shutdown() (the macros below).
+static bool tc_app_backend = false;
+static FfThread *tc_device_thread = NULL;
+static FfAtomic tc_device_stop;
+static int tc_device_channels = 2, tc_device_rate = 48000;
+
+// The tests that need a real device (device lists, au_set_device(), driver failures, au_set_output_format()) skip
+// themselves on the application output
+#define TC_DEVICE_ONLY() do { \
+    if (tc_app_backend) { printf("   (skipped: the application output has no device)\n"); return; } \
+} while (0)
+
+// Either name says "disk" (SDL3's or SDL2's; sdl2-compat copies SDL2's to SDL3's when it loads, so the other one can
+// still say what the environment said before a test chose the disk driver)
+static bool tc_disk_driver(void) {
+    const char *a = getenv("SDL_AUDIO_DRIVER"), *b = getenv("SDL_AUDIODRIVER");
+    return (a && strcmp(a, "disk") == 0) || (b && strcmp(b, "disk") == 0);
+}
+
+static int tc_device_main(void *arg) {
+    (void)arg;
+    const int frames = 1024, ch = tc_device_channels, rate = tc_device_rate;
+    float *buf = malloc(sizeof(float) * (size_t)frames * (size_t)ch);
+    const char *path = getenv("SDL_AUDIO_DISK_OUTPUT_FILE");
+    if (!path) path = getenv("SDL_DISKAUDIOFILE");
+    FILE *f = tc_disk_driver() && path ? fopen(path, "wb") : NULL;
+    const char *ts = getenv("SDL_AUDIO_DISK_TIMESCALE");
+    const double scale = ts && atof(ts) > 0 ? atof(ts) : 1.0;
+    const double period = (double)frames / rate * scale;
+    double next = ffa_now_seconds();
+    while (buf && !ffa_load(&tc_device_stop)) {
+        if (au_render(buf, frames, ch, rate) == frames && f) fwrite(buf, sizeof(float) * (size_t)ch, (size_t)frames, f);
+        next += period;
+        const double wait = next - ffa_now_seconds();
+        if (wait > 0) ffa_sleep_ms((int)(wait * 1000.0 + 0.5));
+        else if (wait < -0.5) next = ffa_now_seconds();   // far behind (a stopped debugger): no catching up
+    }
+    if (f) fclose(f);
+    free(buf);
+    return 0;
+}
+
+static void tc_device_start(void) {
+    if (!tc_app_backend || tc_device_thread) return;
+    tc_device_channels = tc_output_channels > 0 ? tc_output_channels : 2;
+    tc_device_rate = tc_output_rate > 0 ? tc_output_rate : 48000;
+    ffa_store(&tc_device_stop, 0);
+    tc_device_thread = ffa_thread_create(tc_device_main, "tc_device", NULL);
+    REQUIRE(tc_device_thread);
+}
+
+static void tc_device_stop_thread(void) {
+    if (!tc_device_thread) return;
+    ffa_store(&tc_device_stop, 1);
+    ffa_thread_join(tc_device_thread);
+    tc_device_thread = NULL;
+}
+
+static int tc_au_init(const char *app_name, const AuEventFn on_event, void *user_data) {
+    const int ret = (au_init)(app_name, on_event, user_data);
+    if (ret == AU_OK) tc_device_start();
+    return ret;
+}
+
+// No render may run during au_shutdown(): the device stops first (and comes back if the call was refused)
+static int tc_au_shutdown(void) {
+    const bool had = tc_device_thread != NULL;
+    tc_device_stop_thread();
+    const int ret = (au_shutdown)();
+    if (ret != AU_OK && had) tc_device_start();
+    return ret;
+}
+
+#define au_init(app_name, on_event, user_data) tc_au_init(app_name, on_event, user_data)
+#define au_shutdown() tc_au_shutdown()
+
 // Start a player with the tests' settings, and open the system default device in the format asked for (one
 // AU_EVENT_DEVICE)
 static int tc_initialize(int loop_count, double prepare_next_seconds) {
@@ -289,6 +372,7 @@ static int tc_initialize(int loop_count, double prepare_next_seconds) {
     au_set_volume(0.5f);
     au_set_loop_count(loop_count);
     if (prepare_next_seconds > 0) au_set_prepare_next(prepare_next_seconds);
+    if (tc_app_backend) return AU_OK;   // the test device's first render opens the output in its format
     if (au_set_output_format(tc_output_channels, tc_output_rate) != AU_OK) return AU_ERR_INVALID_ARGUMENT;
     return au_open_device();
 }
@@ -334,6 +418,12 @@ static void tc_setup(int argc, char **argv) {
     }
     tc_fixture_dir = argv[1];
     tc_verbose = getenv("FFAUDIO_TEST_VERBOSE") != NULL;
+    const char *backend = getenv("FFAUDIO_TEST_BACKEND");
+    if (backend && strcmp(backend, "application") == 0) {
+        tc_app_backend = true;
+        REQUIRE(au_set_hint(AU_HINT_OUTPUT, "application") == AU_OK);
+        printf("(on the application output)\n");
+    }
     if (!getenv("SDL_AUDIODRIVER")) {
 #ifdef _WIN32
         _putenv("SDL_AUDIODRIVER=dummy");

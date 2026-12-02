@@ -193,14 +193,19 @@ static double planned_end_fade(Mixer *m, const FadeCurve **curve_out, double *re
     return fade_s;
 }
 
-// Frames that can be rendered before the end crossfade has to start (INT_MAX = no crossfade planned)
+// Frames that can be rendered before the end crossfade has to start (INT_MAX = no crossfade planned, or it starts now).
+// To the nearest frame, as maybe_start_end_crossfade() decides (within half a frame): the position is a sum of
+// chunk lengths, so a start due exactly on a chunk boundary can come out a hair either side of it, depending on how
+// the chunks were split (the device's buffer size, the application's), and rounding up would then play one frame
+// more first.
 static int frames_until_end_crossfade(Mixer *m) {
     const FadeCurve *curve = NULL;
     double remaining = 0;
     const double fade_s = planned_end_fade(m, &curve, &remaining);
-    if (fade_s <= 0 || remaining <= fade_s) return INT_MAX;
-    const double frames = ceil((remaining - fade_s) * m->rate);
-    return frames >= INT_MAX ? INT_MAX : FFMAX(1, (int)frames);
+    if (fade_s <= 0) return INT_MAX;
+    const double frames = (remaining - fade_s) * m->rate;
+    if (frames < 0.5) return INT_MAX;
+    return frames >= INT_MAX ? INT_MAX : FFMAX(1, (int)llround(frames));
 }
 
 static void maybe_start_end_crossfade(AudioPlayer *ap) {
@@ -303,11 +308,12 @@ static void add_voice(Mixer *m, TrackState *t, float *dst, const float *src, con
     t->resume_fade = FFMAX(0, t->resume_fade - frames);
 }
 
-static void render_outgoing(AudioPlayer *ap, const int frames) {
+// Returns the frames the fading-out track produced
+static int render_outgoing(AudioPlayer *ap, const int frames) {
     CHAOS_RT("render_outgoing");
     Mixer *m = &ap->mixer;
     TrackState *t = m->outgoing;
-    if (!t) return;
+    if (!t) return 0;
 
     bool eos = false, looped = false;
     // The track it crossfades into can not play yet (its file may still be opening, a stream still buffering): the
@@ -326,7 +332,7 @@ static void render_outgoing(AudioPlayer *ap, const int frames) {
             m->outgoing = NULL;
             push_event(m, MIX_EV_FADE_DONE, t, t->position);
         }
-        return;
+        return got;
     }
     const int64_t left = m->out_fade.len - m->out_fade.pos;
     const int want = (int)FFMIN((int64_t)frames, FFMAX(0, left));
@@ -339,6 +345,7 @@ static void render_outgoing(AudioPlayer *ap, const int frames) {
         m->outgoing = NULL;
         push_event(m, MIX_EV_FADE_DONE, t, t->position);
     }
+    return got;
 }
 
 // Returns the number of frames the current track(s) produced
@@ -548,11 +555,12 @@ static void publish_status(AudioPlayer *ap, const bool advancing, const int fram
     }
 }
 
-void mixer_render(AudioPlayer *ap, uint8_t *stream, const int total, const double latency, const bool interpolate) {
+int mixer_render(AudioPlayer *ap, uint8_t *stream, const int total, const double latency, const bool interpolate) {
     CHAOS_RT("mixer_render");
     Mixer *m = &ap->mixer;
     const int frame_bytes = m->channels * m->bytes_per_sample;
     bool advancing = false;
+    int audible_end = 0;
 
     // Audio from before a seek (or for another format) goes right away, also while paused, so no decoder waits
     if (m->current) track_drop_stale(m->current, m->rate, m->channels);
@@ -570,9 +578,11 @@ void mixer_render(AudioPlayer *ap, uint8_t *stream, const int total, const doubl
         if (!m->frozen) {
             // Start an end-of-track crossfade before rendering, so the outgoing track plays this chunk too
             maybe_start_end_crossfade(ap);
-            render_outgoing(ap, n);
-            if (render_current(ap, n) > 0)
+            const int faded = render_outgoing(ap, n);
+            const int played = render_current(ap, n);
+            if (played > 0)
                 advancing = true;
+            if (played > 0 || faded > 0) audible_end = done + FFMAX(played, faded);
             output_pass(ap, stream + (size_t)done * frame_bytes, n);
         }
         else {
@@ -589,5 +599,6 @@ void mixer_render(AudioPlayer *ap, uint8_t *stream, const int total, const doubl
         m->wake_control = false;
         ffa_sem_post(ap->wake_sem);
     }
+    return audible_end;
 }
 /* RT-END */

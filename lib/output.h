@@ -39,6 +39,7 @@ typedef struct OutputOpened {
 enum {
     OUTPUT_DEVICES_CHANGED = 1, // an output device was added or removed: compare the list
     OUTPUT_DEVICE_LOST = 2,     // the open device is gone: open the default instead
+    OUTPUT_REOPEN = 4,          // open the output again: the format it should be in changed (the application output)
 };
 
 typedef struct OutputBackend {
@@ -47,7 +48,8 @@ typedef struct OutputBackend {
     int (*init)(AudioPlayer *ap, const char *app_name, char *err, size_t err_size);
     // au_shutdown(), after the control thread has ended, before the player is freed
     void (*quit)(AudioPlayer *ap);
-    // Control thread: open a device (paused) in the channels and rate asked for (0 = its own), fill `got`
+    // Control thread: open a device (paused) in the channels and rate asked for (0 = its own), fill `got`.
+    // AU_ERR_NOTHING_TO_DO: nothing to open yet; the backend asks for an open later (poll(): OUTPUT_REOPEN).
     int (*open)(AudioPlayer *ap, bool use_default, const char *name, int index, int channels, int rate,
                 OutputOpened *got);
     // Control thread: close it; returns once a running callback has returned
@@ -65,9 +67,19 @@ typedef struct OutputBackend {
     // The end of a thread that called into the backend (the control thread): free what the backend keeps per thread
     // (SDL's error buffer), which only its own threads free by themselves
     void (*thread_done)(void);
+    // Optional. A track worker put decoded audio in its ring, reached its end, or ended (output_audio_ready())
+    void (*audio_ready)(AudioPlayer *ap);
 } OutputBackend;
 
+#ifdef FFAUDIO_HAVE_SDL2
 extern const OutputBackend output_sdl2;
+#endif
+extern const OutputBackend output_app;
+
+// Track workers: decoded audio is waiting (or the track ended), for an offline render waiting for it
+static inline void output_audio_ready(AudioPlayer *ap) {
+    if (ap->output->audio_ready) ap->output->audio_ready(ap);
+}
 
 // Control thread: open the configured device (custom or default). Leaves it paused.
 int output_open(AudioPlayer *ap, bool use_default, const char *device_name, int device_index);
@@ -84,7 +96,8 @@ AVChannelLayout output_channel_layout(int channels);
 // The render: fill `out` with `frames` frames in the mixer's format (Mixer.format), with the backend's lock held (the
 // device callback). The status for the getters says the audio is heard `latency` seconds after this block has played
 // (< 0: one more block, as a device buffer), interpolated by the wall clock between calls when `interpolate`.
-void mixer_render(AudioPlayer *ap, uint8_t *out, int frames, double latency, bool interpolate);
+// Returns how many frames, from the start, hold audio from a track (the rest is silence after the last one ended).
+int mixer_render(AudioPlayer *ap, uint8_t *out, int frames, double latency, bool interpolate);
 
 // Sample a fade's curve (NULL = linear). Control thread: it calls AuFade.custom.
 void fade_curve_build(FadeCurve *out, const AuFade *fade);

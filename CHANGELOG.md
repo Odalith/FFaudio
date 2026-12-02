@@ -2,6 +2,23 @@
 
 ## 4.3.0 (unreleased)
 
+### Added
+- The application output: `au_set_hint(AU_HINT_OUTPUT, "application")` before `au_init()`, and the application takes
+  the mix itself instead of an audio device, with everything the player does in it (gapless, crossfades, ReplayGain,
+  filters, volume, meters). `au_render()` is for the application's own audio callback: it never waits for decoding or
+  I/O and never allocates (what is not decoded yet is silence). `au_render_offline()` renders as fast as decoding goes
+  for exports: it waits for earlier commands (and the callbacks' replies, such as an `au_queue()` on PREPARE_NEXT) and
+  for decoded audio, so the same commands give the same output whatever the buffer sizes. The format comes with each
+  call; `au_set_render_latency()` makes positions and meters follow what is heard. Examples: `examples/render_wav.c`
+  and `bindings/python/examples/export_wav.py`; Python `set_hint()`, `render()`, `render_into()`, `render_offline()`,
+  `set_render_latency()`; C# `FFAudio.SetHint()`, `Render()`, `RenderOffline()`, `SetRenderLatency()`.
+- Hints (`au_set_hint()`): options fixed for a player's lifetime, set before `au_init()`, as SDL's are.
+- `FFAUDIO_SDL=OFF` builds ffaudio without SDL: the application output only.
+
+### Fixed
+- A crossfade at a track's end could start one frame later depending on the device's buffer size (a time computed by
+  adding chunk lengths was rounded up): it now starts on the nearest frame however the audio is split.
+
 ### Changed
 - Threads, locks, semaphores and clocks are ffaudio's own (`lib/threads.h`: pthreads; Win32's SRW locks, condition
   variables and semaphores on Windows) instead of SDL's. SDL is now used only for audio output. Nothing changes for
@@ -17,6 +34,10 @@
   The test that the application's SDL events stay in SDL's queue moved to `tests/test_sdl_events.c`.
 - The mixer (`lib/mixer.c`) is separate from the audio device: outputs are backends behind a small internal table
   (`lib/output.h`; the SDL2 device is `lib/output_sdl2.c`), which the application output and SDL3 build on.
+- The test suite runs on the application output with `FFAUDIO_TEST_BACKEND=application` (a test thread renders in
+  real time, and writes the disk driver's capture file); a build without SDL always does. `build_all.sh` has an `app`
+  tree. `golden_render --application` renders through `au_render_offline()` and must match the disk driver to within
+  1e-6 (the gain ramps' 64-frame blocks start with each chunk, which moves a crossfade's first values by a few 1e-7).
 - Mutexes are not recursive any more (SDL's were): builds with checked locks (Debug, sanitizers, chaos) abort on a
   relock, and `scripts/dev/lock_scan.py` reports a lock taken again through a call (exit status 1).
 

@@ -7,9 +7,14 @@
  * Not a CTest: the reference has to come from the same machine and FFmpeg build (resamplers and lossy decoders
  * differ between versions).
  *
- *   golden_render <fixture-dir> <out.f32> [reference.f32]
+ *   golden_render [--application] <fixture-dir> <out.f32> [reference.f32]
  *
  * With a reference, the render is compared with it; the exit status is 0 when they are identical, 3 when not.
+ * --application renders through the application output with au_render_offline() instead of the disk driver: the
+ * mixer is the same, so it must give the disk driver's render to within 1e-6 (a shifted start or a wrong gain is far
+ * larger). Not exactly: the mixer's gain ramps are exact at the edges of 64-frame blocks that start with each chunk,
+ * and the disk driver's chunks (its 2048-frame buffers) and the offline ones (1024) split a chunk that a crossfade
+ * starts in differently, which moves ramp values by up to a few 1e-7.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,7 +113,7 @@ static bool silent_frame(const float *s) {
     return true;
 }
 
-static int compare(const float *a, const size_t na, const char *ref_path) {
+static int compare(const float *a, const size_t na, const char *ref_path, const double tolerance) {
     size_t nb = 0;
     float *b = read_floats(ref_path, &nb);
     if (!b) { fprintf(stderr, "cannot read %s\n", ref_path); return 2; }
@@ -129,14 +134,45 @@ static int compare(const float *a, const size_t na, const char *ref_path) {
                (double)(worst_at / CHANNELS) / RATE);
     printf("\n");
     free(b);
+    if (tolerance > 0 && na == nb && worst <= tolerance) {
+        printf("within the tolerance of %g\n", tolerance);
+        return 0;
+    }
     return na == nb && differing == 0 ? 0 : 3;
 }
 
+// Everything au_render_offline() gives until nothing plays, as a capture file would hold it
+static float *render_offline_all(size_t *n_floats) {
+    size_t cap = (size_t)RATE * CHANNELS * 30, n = 0;
+    float *buf = malloc(cap * sizeof(float));
+    for (;;) {
+        if (!buf) return NULL;
+        if (n + 4096 * CHANNELS > cap) {
+            float *grown = realloc(buf, cap * 2 * sizeof(float));
+            if (!grown) { free(buf); return NULL; }
+            buf = grown;
+            cap *= 2;
+        }
+        const int got = au_render_offline(buf + n, 4096, CHANNELS, RATE);
+        if (got < 0) { free(buf); return NULL; }
+        n += (size_t)got * CHANNELS;
+        if (got < 4096) break;
+    }
+    *n_floats = n;
+    return buf;
+}
+
 int main(int argc, char **argv) {
+    const bool application = argc > 1 && strcmp(argv[1], "--application") == 0;
+    if (application) {
+        argc--;
+        argv++;
+    }
     if (argc < 3) {
-        fprintf(stderr, "usage: %s <fixture-dir> <out.f32> [reference.f32]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--application] <fixture-dir> <out.f32> [reference.f32]\n", argv[0]);
         return 2;
     }
+    if (application && au_set_hint(AU_HINT_OUTPUT, "application") != AU_OK) return 2;
     char capture[1100];
     snprintf(capture, sizeof(capture), "%s.capture", argv[2]);
     remove(capture);
@@ -151,7 +187,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     au_set_prepare_next(4);
-    au_set_output_format(CHANNELS, RATE); // the device opens in it with the first track
+    if (!application) au_set_output_format(CHANNELS, RATE); // the device opens in it with the first track
     const AuCrossfade xf = { .on_track_end = { .seconds = 0.5, .curve = AU_FADE_EQUAL_POWER },
                                  .min_track_seconds = 2.0 };
     au_set_crossfade(&xf);
@@ -161,9 +197,18 @@ int main(int argc, char **argv) {
     queue(0);
     queue(1);
 
-    const uint32_t deadline = tc_ticks() + 60000;
-    while (ffa_load(&ended) < N_ITEMS && (int32_t)(deadline - tc_ticks()) > 0) ffa_sleep_ms(20);
-    ffa_sleep_ms(400); // the tail reaches the device
+    size_t n = 0;
+    float *s = NULL;
+    if (application) {
+        s = render_offline_all(&n);
+        const uint32_t deadline = tc_ticks() + 5000;   // the last ends are reported
+        while (ffa_load(&ended) < N_ITEMS && (int32_t)(deadline - tc_ticks()) > 0) ffa_sleep_ms(5);
+    }
+    else {
+        const uint32_t deadline = tc_ticks() + 60000;
+        while (ffa_load(&ended) < N_ITEMS && (int32_t)(deadline - tc_ticks()) > 0) ffa_sleep_ms(20);
+        ffa_sleep_ms(400); // the tail reaches the device
+    }
     au_shutdown();
     if (ffa_load(&ended) < N_ITEMS || ffa_load(&errors)) {
         fprintf(stderr, "%d of %d tracks ended, %d with errors\n", ffa_load(&ended), N_ITEMS,
@@ -171,9 +216,10 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    size_t n = 0;
-    float *s = read_floats(capture, &n);
-    remove(capture);
+    if (!application) {
+        s = read_floats(capture, &n);
+        remove(capture);
+    }
     if (!s) { fprintf(stderr, "no capture\n"); return 2; }
     size_t first = 0, last = n / CHANNELS;
     while (first < last && silent_frame(s + first * CHANNELS)) first++;
@@ -185,7 +231,7 @@ int main(int argc, char **argv) {
     fclose(out);
     printf("%s: %.3f s of audio\n", argv[2], (double)(last - first) / RATE);
 
-    const int ret = argc > 3 ? compare(audio, count, argv[3]) : 0;
+    const int ret = argc > 3 ? compare(audio, count, argv[3], application ? 1e-6 : 0) : 0;
     free(s);
     return ret;
 }

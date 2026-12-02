@@ -29,6 +29,7 @@ backends: the device, its callback and lock), `lib/sample_ring.c` (decoded-audio
 | **Application** | the application | - | any | - | Calls the API. Every call except `au_shutdown()` and `au_gain_scan_stop()` (both join threads, by design) returns without waiting for another thread; `au_init()` only waits for the control thread to start. Getters copy a snapshot under a short lock. An `AuPlayOptions` object belongs to the application; `au_play()`/`au_queue()` copy it on the calling thread into the message, and `track_create()` takes its values from that copy on the control thread. | `au_wait_event()` (event queue cond); `au_shutdown()` (shutdown semaphore, then joins the control thread) |
 | **Control** | `au_init()` | `ffa_control` | 1 | `au_init()` to `au_shutdown()` | Owns every `TrackState` (creation, mixer slots, destruction), handles messages, turns mixer events into application events, calls `on_event`, opens the device when it is first needed (`ensure_device()`) and reopens it, housekeeping (prepare-next, buffering notes, device list, now-playing). | `wake_sem` with a timeout: 50 ms while tracks exist (`CONTROL_PLAYING_MS`), 500 ms idle (`CONTROL_IDLE_MS`) |
 | **Audio callback** | the output backend's device (SDL), for the open device | SDL's (SDL2: `SDLAudioP<n>`) | 1 per open device | while the device is open and unpaused | the backend's callback (`output_sdl2.c`) calls `mixer_render()` (`mixer.c`): the mixer. Pulls from the track rings, fades, ReplayGain, crossfades, gapless handover, volume, dither, the meter tap, the status snapshot. | **never** (see [Real-time rules](#real-time-rules)) |
+| **Render** (application output) | the application | its own (its audio callback, or an export loop) | 1 at a time (another gets `AU_ERR_WRONG_THREAD`) | while it calls `au_render()` / `au_render_offline()` | The mixer, as the audio callback does (`mixer_render()` under the backend's lock, `output_app.c`). `au_render()` follows the [real-time rules](#real-time-rules); `au_render_offline()` does not: see [Offline rendering](#offline-rendering). | `au_render()`: the mixer lock only; `au_render_offline()`: `CMD_SYNC`'s semaphore, `audio_cond` |
 | **Track worker** | control thread, `track_start()` (once the track is registered) | `ffa_track_<handle>` | 1 per track | track creation until it has stopped and is destroyed | `track_thread()`: opens the input, reads tags and gain, opens the decoder (`open_track()`), then `decode_loop()`: decode, trim (ranges, seeks), convert graph, speed graph, user graph, write the ring. For **local** files it also reads packets and does seeks itself (`local_get_packet()`). | `ring_cond` (room in the ring), `read_cond` (seek/abort when at the end), `format_cond` (no output device yet), the gain cache (`gain_cache_wait()`, a measurement it asked for), the packet queue cond (network tracks) |
 | **Network reader** | the track's worker | `ffa_read_<handle>` | 1 per network track | from after the open until the worker's decoding ends | `net_reader()`: reads packets ahead into the track's `audio_queue`, does seeks and range ends for the stream, reconnects, ICY/Ogg "now playing". | `read_cond` (queue full, at the end, after errors) |
 | **Gain scan worker** | first request (`start_workers()`) | `ffa_gain_scan` | up to `AuGainScanSettings.threads` (max 16) | until `au_gain_scan_stop()`, or until fewer are wanted: it then leaves after its job and flags its slot `exited`; `start_workers()` joins it (it has left, so that does not wait) before reusing the slot | `worker_main()`: measures files for the ReplayGain cache, calls `on_cached`. Runs without a player too. | gain scan `wake` cond |
@@ -197,6 +198,7 @@ flowchart LR
     tap_mutex --> device["device lock"]
     device -. "try-lock (callback)" .-> status_mutex
     lifecycle_mutex --> msg_mutex
+    device --> ring_mutex["ring_mutex (offline render)"]
     scan_lock["gain scan lock"] --> cache_mutex["cache mutex"]
     cache_mutex --> file_lock["cache file lock"]
 ```
@@ -210,7 +212,8 @@ Rules:
 2. The audio callback's only lock is the **try-lock** of `status_mutex`. It never takes `tap_mutex`, `format_mutex`,
    `seek_mutex`, `ring_mutex` or the queue mutexes.
 3. `pub_mutex`, `msg_mutex`, `ring_pool_mutex`, the event queue mutex, the network `lock`, `wait_mutex`, `ring_mutex`
-   and the packet queue mutex are **leaves**. `ff_log()` (which takes `msg_mutex`) may be called while holding any
+   and the packet queue mutex are **leaves**. (`au_render_offline()` signals the `ring_cond` of the tracks it read from
+   while it holds the mixer lock, so the tracks can not go away meanwhile: mixer lock → `ring_mutex`, a leaf.) `ff_log()` (which takes `msg_mutex`) may be called while holding any
    lock except a leaf.
 4. Getters take `status_mutex` and `tap_mutex` one after the other, never nested (`au_get_levels()` releases the
    status before it takes the tap).
@@ -362,12 +365,39 @@ failure, opening, seek, callback end) and at the entry of the functions of the o
 | Meter tap | see the atomics table: `written` before the data before `published`. | A reader that sees new data also sees that its window was overwritten. |
 | Pause from the API | `au_pause()` updates `pause_state` (bit and counter) at once; the control thread applies `paused`. An unpause by `au_queue()` starting a track is a CAS against the state its message carried. | Otherwise the control thread could undo a newer `au_pause()` (3.0). |
 
+## Offline rendering
+
+`au_render_offline()` (the application output, `output_app.c`) renders as fast as decoding goes and gives the same
+output for the same commands, whatever the buffer sizes:
+
+1. **Sync.** At the start of a call and every 1024 output frames (`RENDER_GRID`, counted across calls) it posts
+   `CMD_SYNC` and waits on its semaphore. The control thread keeps sync messages aside and answers them at the end of
+   a round that leaves no message waiting (`msg_head` empty after `housekeeping()` and `dispatch_notes()`), so every
+   command posted before, and what callbacks posted in reply (an `au_queue()` on `AU_EVENT_PREPARE_NEXT`), has been
+   handled. At shutdown pending syncs are answered with `shutting_down` set.
+2. **Audio.** Under the mixer lock, every track in a slot must give the chunk (`track_offline_ready()`): its seeks
+   done (`seek_gen` == `seek_gen_done`: bumped with each request under `seek_mutex`, stored by the read side after
+   acting on them, so the window between `seek_pending` clearing and the new serial is covered), not buffering, and the
+   chunk decoded for its serial (or the start prefill), or its end reached, or its worker gone. Otherwise the renderer
+   records `audio_seq`, sets `waiting`, unlocks and waits on `audio_cond` (20 ms at most) unless `audio_seq` moved.
+   Workers bump `audio_seq` and broadcast when `waiting` is set, after `ring_write()`, after storing `eos_serial`,
+   after a seek and on exit (`output_audio_ready()`): seq_cst atomics on both sides, so no wake-up is lost.
+3. **Render**, then signal the consumed tracks' `ring_cond`: `ring_wait_room()` sleeps as if the ring drained in real
+   time (up to 250 ms), which would hold offline rendering back.
+
+`au_render()` (real time) does none of this: it renders what is there, silence for the rest, like a device callback.
+A render in a new format stores it in `want` (an atomic) and posts `wake_sem`; the backend's `poll()` then asks the
+control thread to open the output in it (`OUTPUT_REOPEN`). `set_running()` (after the buffers exist) is what lets a
+render use the mixer; until then a render gives silence.
+
 ## Real-time rules
 
-The audio callback (the backend's callback, `mixer_render()` and everything it calls in `mixer.c`, and `track_pull()` /
+The audio callback (the backend's callback or `au_render()`, `mixer_render()` and everything it calls in `mixer.c`, and `track_pull()` /
 `track_ready()` / `track_drop_stale()` / `track_has_audio()` in `track.c`):
 
-- never blocks: its only lock is `ffa_mutex_trylock(status_mutex)`; it only uses atomics otherwise;
+- never blocks: its only lock is `ffa_mutex_trylock(status_mutex)`; it only uses atomics otherwise (the output's
+  lock is taken around it: by SDL for its callback, by `au_render()` itself, `take_render_lock()`, a
+  priority-inheriting mutex the control thread holds only for slot changes);
 - never allocates or frees;
 - posts `wake_sem` (never blocks) only when it pushed a mixer event;
 - never calls `ff_log()` (which allocates and takes `msg_mutex`) or any FFmpeg function;

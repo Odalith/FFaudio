@@ -21,6 +21,9 @@ option(FFAUDIO_RELOCATABLE "Linux/macOS: look for dependencies next to libffaudi
 set(FFAUDIO_SANITIZER "" CACHE STRING "Sanitizer to build with: address, thread, undefined, none or empty")
 set(FFAUDIO_TEST_TIMEOUT 180 CACHE STRING "Seconds each playback test may take (chaos runs need more)")
 option(FFAUDIO_REQUIRE_TESTS "Fail the configure step when the playback tests can not be built (no ffmpeg or bash), as CI wants" OFF)
+# The audio device output: SDL2, or none (OFF: only the application output, au_render(), and no SDL at all)
+set(FFAUDIO_SDL "AUTO" CACHE STRING "Audio device output: AUTO, 2 (SDL2) or OFF (application output only)")
+set_property(CACHE FFAUDIO_SDL PROPERTY STRINGS AUTO 2 OFF)
 
 # Debug builds default to AddressSanitizer
 if(FFAUDIO_SANITIZER STREQUAL "" AND CMAKE_BUILD_TYPE MATCHES "Debug" AND NOT MSVC)
@@ -44,12 +47,28 @@ endif()
 #| Dependencies                                        |
 #+-----------------------------------------------------+
 
-find_package(SDL2 2.24 REQUIRED)   # SDL_GetDefaultAudioInfo()
-if(TARGET SDL2::SDL2)
-    set(FFAUDIO_SDL2 SDL2::SDL2)
-else()
-    set(FFAUDIO_SDL2 SDL2)
+set(FFAUDIO_SDL_USED "none")
+if(FFAUDIO_SDL STREQUAL "AUTO" OR FFAUDIO_SDL STREQUAL "2")
+    if(FFAUDIO_SDL STREQUAL "2")
+        find_package(SDL2 2.24 REQUIRED)   # SDL_GetDefaultAudioInfo()
+    else()
+        find_package(SDL2 2.24 QUIET)
+    endif()
+    if(SDL2_FOUND)
+        if(TARGET SDL2::SDL2)
+            set(FFAUDIO_SDL2 SDL2::SDL2)
+        else()
+            set(FFAUDIO_SDL2 SDL2)
+        endif()
+        set(FFAUDIO_SDL_USED "SDL2")
+    elseif(FFAUDIO_SDL STREQUAL "AUTO")
+        message(FATAL_ERROR "ffaudio: no SDL2 found for the audio device output; -DFFAUDIO_SDL=OFF builds without it "
+                "(the application output only)")
+    endif()
+elseif(NOT FFAUDIO_SDL STREQUAL "OFF")
+    message(FATAL_ERROR "ffaudio: FFAUDIO_SDL must be AUTO, 2 or OFF")
 endif()
+message(STATUS "ffaudio: audio device output: ${FFAUDIO_SDL_USED}")
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
@@ -126,7 +145,7 @@ add_library(ffaudio SHARED
         lib/output.c
         lib/output.h
         lib/mixer.c
-        lib/output_sdl2.c
+        lib/output_app.c
         lib/filtergraph.c
         lib/filtergraph.h
         lib/packet_queue_utils.c
@@ -145,7 +164,12 @@ target_include_directories(ffaudio PUBLIC
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/ffaudio>)
 
 # The public headers include neither SDL nor FFmpeg, so consumers do not need their headers
-target_link_libraries(ffaudio PRIVATE ${FFAUDIO_SDL2} PkgConfig::FFMPEG)
+target_link_libraries(ffaudio PRIVATE PkgConfig::FFMPEG)
+if(FFAUDIO_SDL_USED STREQUAL "SDL2")
+    target_sources(ffaudio PRIVATE lib/output_sdl2.c)
+    target_link_libraries(ffaudio PRIVATE ${FFAUDIO_SDL2})
+    target_compile_definitions(ffaudio PRIVATE FFAUDIO_HAVE_SDL2)
+endif()
 if(UNIX)
     target_link_libraries(ffaudio PRIVATE m)
 endif()
@@ -233,6 +257,8 @@ if(FFAUDIO_BUILD_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 if(FFAUDIO_BUILD_TOOLS)
     ffaudio_test_exe(loudness_scan tests/loudness_scan.c)
+    # The application output's example (readme): files to a WAV with au_render_offline()
+    ffaudio_test_exe(render_wav examples/render_wav.c)
 endif()
 
 if(FFAUDIO_BUILD_TESTS)
@@ -307,10 +333,16 @@ if(FFAUDIO_BUILD_TESTS)
             # ~/Library/Application Support/ffaudio
             string(APPEND FFAUDIO_TEST_DATA_ENV ";HOME=${CMAKE_BINARY_DIR}/home")
         endif()
-        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder test_lyrics test_play_queue)
+        # FFAUDIO_TEST_BACKEND=application (set it in the environment) runs these on the application output; a build
+        # without SDL always does (tests/test_common.h)
+        set(FFAUDIO_TEST_BACKEND_ENV "")
+        if(FFAUDIO_SDL_USED STREQUAL "none")
+            set(FFAUDIO_TEST_BACKEND_ENV "FFAUDIO_TEST_BACKEND=application;")
+        endif()
+        foreach(t test_basic test_lifecycle test_stress test_output test_metadata test_loudness test_gain_cache test_gain_scan test_network test_playlist test_cue test_decoder test_lyrics test_play_queue test_render)
             ffaudio_test_exe(${t} tests/${t}.c)
             add_test(NAME ${t} COMMAND ${t} ${FIXTURE_DIR})
-            if((t STREQUAL "test_network" OR t STREQUAL "test_decoder") AND WIN32)
+            if((t STREQUAL "test_network" OR t STREQUAL "test_decoder" OR t STREQUAL "test_render") AND WIN32)
                 target_link_libraries(${t} PRIVATE ws2_32)   # the test's HTTP server
             endif()
             if(t STREQUAL "test_metadata")
@@ -325,18 +357,29 @@ if(FFAUDIO_BUILD_TESTS)
             set_tests_properties(${t} PROPERTIES
                     FIXTURES_REQUIRED fixtures
                     TIMEOUT ${timeout}
-                    ENVIRONMENT "SDL_AUDIODRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};ASAN_OPTIONS=detect_leaks=1:abort_on_error=1;TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
+                    ENVIRONMENT "${FFAUDIO_TEST_BACKEND_ENV}SDL_AUDIODRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};ASAN_OPTIONS=detect_leaks=1:abort_on_error=1;TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
         endforeach()
 
+        if(FFAUDIO_BUILD_TOOLS)
+            add_test(NAME example_render_wav
+                    COMMAND render_wav ${CMAKE_BINARY_DIR}/render_wav_test.wav ${FIXTURE_DIR}/long_6s.flac
+                    ${FIXTURE_DIR}/long_6s.flac)
+            # Two 6 s files with the example's 2 s crossfade
+            set_tests_properties(example_render_wav PROPERTIES FIXTURES_REQUIRED fixtures TIMEOUT 60
+                    PASS_REGULAR_EXPRESSION "render_wav_test.wav: 10\\.00 s")
+        endif()
+
         # The application's SDL events stay in SDL's queue: only where the application can share ffaudio's SDL
-        ffaudio_test_exe(test_sdl_events tests/test_sdl_events.c)
-        target_link_libraries(test_sdl_events PRIVATE ${FFAUDIO_SDL2})
-        target_compile_definitions(test_sdl_events PRIVATE SDL_MAIN_HANDLED)   # plain main() on Windows
-        add_test(NAME test_sdl_events COMMAND test_sdl_events ${FIXTURE_DIR})
-        set_tests_properties(test_sdl_events PROPERTIES
-                FIXTURES_REQUIRED fixtures
-                TIMEOUT ${FFAUDIO_TEST_TIMEOUT}
-                ENVIRONMENT "SDL_AUDIODRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};ASAN_OPTIONS=detect_leaks=1:abort_on_error=1;TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
+        if(FFAUDIO_SDL_USED STREQUAL "SDL2")
+            ffaudio_test_exe(test_sdl_events tests/test_sdl_events.c)
+            target_link_libraries(test_sdl_events PRIVATE ${FFAUDIO_SDL2})
+            target_compile_definitions(test_sdl_events PRIVATE SDL_MAIN_HANDLED)   # plain main() on Windows
+            add_test(NAME test_sdl_events COMMAND test_sdl_events ${FIXTURE_DIR})
+            set_tests_properties(test_sdl_events PROPERTIES
+                    FIXTURES_REQUIRED fixtures
+                    TIMEOUT ${FFAUDIO_TEST_TIMEOUT}
+                    ENVIRONMENT "SDL_AUDIODRIVER=dummy;${FFAUDIO_TEST_DATA_ENV};ASAN_OPTIONS=detect_leaks=1:abort_on_error=1;TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
+        endif()
 
         # The bindings (Python: bindings/python and the player in player/; C#: bindings/csharp), with the library just
         # built. Not with a sanitizer: an instrumented library can not be loaded into a runtime that is not.
@@ -358,7 +401,12 @@ if(FFAUDIO_BUILD_TESTS)
                 message(STATUS "ffaudio: no .NET 8 or 10 runtime, the C# bindings' tests are left out")
             endif()
         endif()
-        if((Python3_FOUND OR FFAUDIO_DOTNET_TFM) AND (FFAUDIO_SANITIZER STREQUAL "" OR FFAUDIO_SANITIZER STREQUAL "none"))
+        # (Not without SDL: they play through the device output)
+        set(FFAUDIO_BINDINGS_TESTS OFF)
+        if(NOT FFAUDIO_SDL_USED STREQUAL "none" AND (FFAUDIO_SANITIZER STREQUAL "" OR FFAUDIO_SANITIZER STREQUAL "none"))
+            set(FFAUDIO_BINDINGS_TESTS ON)
+        endif()
+        if((Python3_FOUND OR FFAUDIO_DOTNET_TFM) AND FFAUDIO_BINDINGS_TESTS)
             # Prints every struct's layout as the C compiler sees it, for the bindings' layout tests
             add_executable(ffaudio_layout bindings/python/tests/layout.c)
             target_include_directories(ffaudio_layout PRIVATE lib)
@@ -372,7 +420,7 @@ if(FFAUDIO_BUILD_TESTS)
                         ENVIRONMENT "${FFAUDIO_BINDINGS_ENV};FFAUDIO_LAYOUT=$<TARGET_FILE:ffaudio_layout>;FFAUDIO_SYMBOLS=${CMAKE_CURRENT_SOURCE_DIR}/abi/ffaudio.symbols;DOTNET_NOLOGO=1;DOTNET_CLI_TELEMETRY_OPTOUT=1")
             endif()
         endif()
-        if(Python3_FOUND AND (FFAUDIO_SANITIZER STREQUAL "" OR FFAUDIO_SANITIZER STREQUAL "none"))
+        if(Python3_FOUND AND FFAUDIO_BINDINGS_TESTS)
             set(FFAUDIO_PYTHON_ENV "${FFAUDIO_BINDINGS_ENV};PYTHONDONTWRITEBYTECODE=1")
             if(APPLE)
                 # HOME is redirected for the tests (the ReplayGain cache above), and Python finds `pip install --user`

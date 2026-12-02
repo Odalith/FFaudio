@@ -29,6 +29,7 @@ The names follow the C API without the au_ prefix (ffaudio.h is the reference fo
 - Strings are str in and out (UTF-8).
 """
 
+import array
 import ctypes
 import enum
 import math
@@ -504,6 +505,20 @@ class Picture:
 
 
 #+-----------------------------------------------------+
+#| Hints                                               |
+#+-----------------------------------------------------+
+
+HINT_OUTPUT = "FFAUDIO_OUTPUT"   # "device" (default) or "application" (render() / render_offline() take the audio)
+
+
+def set_hint(name: str, value: Optional[str]) -> None:
+    """An option fixed for a player's lifetime, set before init() and kept for later players; None = its default.
+    set_hint(HINT_OUTPUT, "application"): no device, the application takes the mix with render() or
+    render_offline()."""
+    _check(_lib.au_set_hint(_enc(name), _enc(value)))
+
+
+#+-----------------------------------------------------+
 #| Lifetime, device, playback                          |
 #+-----------------------------------------------------+
 
@@ -543,6 +558,56 @@ def device_name() -> str:
     buf = ctypes.create_string_buffer(512)
     _check(_lib.au_get_device_name(buf, len(buf)))
     return _dec(buf.value)
+
+
+#+-----------------------------------------------------+
+#| Application output (HINT_OUTPUT "application")      |
+#+-----------------------------------------------------+
+
+def _float_view(buffer, channels: int):
+    """A writable buffer of float32 samples (array('f'), a NumPy float32 array, bytearray, ...) as ctypes floats,
+    with its whole frames"""
+    mv = memoryview(buffer)
+    if mv.readonly:
+        raise ValueError("the buffer must be writable")
+    floats = mv.nbytes // 4
+    arr = (ctypes.c_float * floats).from_buffer(buffer) if floats else None
+    return arr, floats // channels
+
+
+def render_into(buffer, channels: int = 2, sample_rate: int = 48000) -> int:
+    """Real time, for an audio callback: fill `buffer` (interleaved float32, its whole frames) with the mix in that
+    format and return the frames written (silence while nothing plays). Never waits for decoding."""
+    arr, frames = _float_view(buffer, channels)
+    return _check(_lib.au_render(arr, frames, channels, sample_rate)) if frames else 0
+
+
+def render(frames: int, channels: int = 2, sample_rate: int = 48000) -> array.array:
+    """render_into() a new array('f') of `frames` frames"""
+    out = array.array("f", bytes(4 * frames * channels))
+    render_into(out, channels, sample_rate)
+    return out
+
+
+def render_offline_into(buffer, channels: int = 2, sample_rate: int = 48000) -> int:
+    """As fast as decoding goes (exports): waits for earlier commands and decoded audio, so the output is the same
+    every run. Returns the frames that hold audio: all of them, fewer at the end of the last track, 0 when nothing
+    plays. Handle events between calls."""
+    arr, frames = _float_view(buffer, channels)
+    return _check(_lib.au_render_offline(arr, frames, channels, sample_rate)) if frames else 0
+
+
+def render_offline(frames: int, channels: int = 2, sample_rate: int = 48000) -> array.array:
+    """render_offline_into() a new array('f'), cut to the frames that hold audio (empty when nothing plays)"""
+    out = array.array("f", bytes(4 * frames * channels))
+    got = render_offline_into(out, channels, sample_rate)
+    del out[got * channels:]
+    return out
+
+
+def set_render_latency(seconds: float) -> None:
+    """How long rendered audio takes to be heard (0..10 s): positions and meters follow what is heard."""
+    _check(_lib.au_set_render_latency(seconds))
 
 
 def _track_call(fn, path: str, options: Optional[PlayOptions]) -> int:
@@ -1692,6 +1757,6 @@ def waveform(path: str, points: int = 800, options: Optional[DecodeOptions] = No
         _lib.au_waveform_release(p)
 
 
-__all__ = [n for n in dir() if not n.startswith("_") and n not in ("ctypes", "enum", "math", "threading", "dataclass",
+__all__ = [n for n in dir() if not n.startswith("_") and n not in ("array", "ctypes", "enum", "math", "threading", "dataclass",
                                                                   "field", "Callable", "Iterable", "Optional",
                                                                   "Sequence")]

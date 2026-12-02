@@ -20,6 +20,20 @@ public static unsafe partial class FFAudio
     public static string Version => Str(Lib.au_get_version());
 
     //+-----------------------------------------------------+
+    //| Hints                                               |
+    //+-----------------------------------------------------+
+
+    /// <summary>The hint that says where the audio goes: "device" (default) or "application".</summary>
+    public const string HintOutput = "FFAUDIO_OUTPUT";
+
+    /// <summary>
+    /// Sets an option fixed for a player's lifetime, before <see cref="Init"/> (kept for later players; null = its
+    /// default). <c>SetHint(FFAudio.HintOutput, "application")</c>: no device, the application takes the mix with
+    /// <see cref="Render"/> or <see cref="RenderOffline"/>.
+    /// </summary>
+    public static void SetHint(string name, string? value) => Check(Lib.au_set_hint(name, value), "hint");
+
+    //+-----------------------------------------------------+
     //| Lifetime and devices                                |
     //+-----------------------------------------------------+
 
@@ -85,6 +99,39 @@ public static unsafe partial class FFAudio
     /// 0 = what the device prefers. An open device is reopened and playback continues.
     /// </summary>
     public static void SetOutputFormat(int channels = 0, int sampleRate = 0) => Check(Lib.au_set_output_format(channels, sampleRate), "output format");
+
+    //+-----------------------------------------------------+
+    //| Application output (HintOutput "application")      |
+    //+-----------------------------------------------------+
+
+    /// <summary>
+    /// Real time, for an audio callback: fills <paramref name="buffer"/> (interleaved float, its whole frames) with
+    /// the mix in that format and returns the frames written (silence while nothing plays). Never waits for decoding.
+    /// The first call opens the output in its format; another format switches to it.
+    /// </summary>
+    public static int Render(Span<float> buffer, int channels = 2, int sampleRate = 48000)
+    {
+        if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
+        var frames = buffer.Length / channels;
+        if (frames == 0) return 0;
+        fixed (float* p = buffer) return Check(Lib.au_render(p, frames, channels, sampleRate), "render");
+    }
+
+    /// <summary>
+    /// As fast as decoding goes (exports): waits for earlier commands and decoded audio, so the same commands give
+    /// the same output. Returns the frames that hold audio: all of them, fewer at the end of the last track, 0 when
+    /// nothing plays. Not from the event handler; handle events between calls.
+    /// </summary>
+    public static int RenderOffline(Span<float> buffer, int channels = 2, int sampleRate = 48000)
+    {
+        if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
+        var frames = buffer.Length / channels;
+        if (frames == 0) return 0;
+        fixed (float* p = buffer) return Check(Lib.au_render_offline(p, frames, channels, sampleRate), "render offline");
+    }
+
+    /// <summary>How long rendered audio takes to be heard (0..10 s): positions and meters then follow what is heard.</summary>
+    public static void SetRenderLatency(double seconds) => Check(Lib.au_set_render_latency(seconds), "render latency");
 
     /// <summary>The names of the output devices.</summary>
     public static IReadOnlyList<string> ListDevices()

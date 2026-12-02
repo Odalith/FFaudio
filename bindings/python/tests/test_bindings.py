@@ -185,6 +185,45 @@ class WithoutPlayer(unittest.TestCase):
 
 
 @needs_fixtures
+class ApplicationOutput(unittest.TestCase):
+    def tearDown(self):
+        try:
+            ffaudio.shutdown()
+        except ffaudio.Error:
+            pass
+        ffaudio.set_hint(ffaudio.HINT_OUTPUT, None)
+
+    def test_hint_errors(self):
+        with self.assertRaises(ffaudio.Error):
+            ffaudio.set_hint("FFAUDIO_NO_SUCH_HINT", "1")
+        with self.assertRaises(ffaudio.Error):
+            ffaudio.set_hint(ffaudio.HINT_OUTPUT, "speakers")
+
+    @needs_fixtures
+    def test_render_offline_a_file(self):
+        import array
+        ffaudio.set_hint(ffaudio.HINT_OUTPUT, "application")
+        ffaudio.init("ffaudio-python-tests")
+        with self.assertRaises(ffaudio.Error):
+            ffaudio.set_device(None)                    # no device here
+        ffaudio.play(fx("join_a.flac"))                 # 1 s at 48 kHz
+        total, loud = 0, 0.0
+        while True:
+            chunk = ffaudio.render_offline(4096, 2, 48000)
+            total += len(chunk) // 2
+            loud = max([loud] + [abs(v) for v in chunk[:64]])
+            if len(chunk) < 4096 * 2:
+                break
+        self.assertAlmostEqual(total, 48000, delta=2)
+        self.assertGreater(loud, 0.01)
+        self.assertEqual(len(ffaudio.render_offline(1024)), 0)     # nothing plays any more
+        buf = array.array("f", bytes(4 * 480 * 2))
+        self.assertEqual(ffaudio.render_into(buf, 2, 48000), 480)  # real time: silence, in full
+        st = ffaudio.status()
+        self.assertEqual((st.sample_rate, st.channels), (48000, 2))
+        ffaudio.set_render_latency(0.05)
+
+
 class Playback(unittest.TestCase):
     def setUp(self):
         ffaudio.gain_cache_set_file("")   # memory only

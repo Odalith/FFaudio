@@ -147,6 +147,8 @@ au_playlist_sort_with
 au_poll_event
 au_probe
 au_queue
+au_render
+au_render_offline
 au_result_string
 au_seek
 au_seek_fraction
@@ -156,11 +158,13 @@ au_set_device
 au_set_downmix
 au_set_filters
 au_set_gain_scan
+au_set_hint
 au_set_loop_count
 au_set_muted
 au_set_network
 au_set_output_format
 au_set_prepare_next
+au_set_render_latency
 au_set_replaygain
 au_set_source_filters
 au_set_speed
