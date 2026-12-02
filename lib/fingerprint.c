@@ -95,7 +95,8 @@ static const AuFingerprint *make_result(ChromaprintContext *c, const double dura
     fp->pub.text = text_copy;
     fp->pub.duration = duration;
     fp->pub.seconds = seconds;
-    fp->pub.algorithm = chromaprint_get_algorithm(c);
+    // The one asked for: chromaprint_get_algorithm() is declared but missing from Chromaprint 1.5's library
+    fp->pub.algorithm = CHROMAPRINT_ALGORITHM_DEFAULT;
     fp->pub.count = count;
     fp->pub.raw = raw_copy;
     fp->item_seconds = chromaprint_get_item_duration_ms(c) / 1000.0;

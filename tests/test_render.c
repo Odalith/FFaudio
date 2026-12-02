@@ -249,11 +249,16 @@ typedef struct Holder {
     FfAtomic started, result;
 } Holder;
 
+// More than the whole 6 s file: the call can only return at the stream's end (over 10 s away at under half speed)
+// or when au_stop() ends the track, so it is still waiting when the other thread tries. (1024 frames once returned
+// before the check on macOS runners: the real-time renders had buffered more than that.)
 static int offline_waits(void *arg) {
     Holder *h = arg;
-    float buf[1024 * CH];
+    enum { FRAMES = 8 * RATE };
+    float *buf = malloc(sizeof(float) * FRAMES * CH);
     ffa_store(&h->started, 1);
-    ffa_store(&h->result, au_render_offline(buf, 1024, CH, RATE));
+    ffa_store(&h->result, buf ? au_render_offline(buf, FRAMES, CH, RATE) : AU_ERR_NO_MEMORY);
+    free(buf);
     return 0;
 }
 

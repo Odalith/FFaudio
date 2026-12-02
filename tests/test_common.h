@@ -427,6 +427,11 @@ static void tc_setup(int argc, char **argv) {
     }
     if (!getenv("SDL_AUDIODRIVER")) tc_setenv("SDL_AUDIODRIVER", "dummy");     // SDL2
     if (!getenv("SDL_AUDIO_DRIVER")) tc_setenv("SDL_AUDIO_DRIVER", "dummy");   // SDL3
+    // The dummy and disk drivers sleep once per period, so a late timer slows their clock by its lateness per period:
+    // SDL2's period here was 2048 frames (ffaudio asked for it), SDL3's default is 1024, which made the clock on
+    // GitHub's macOS VMs (5 ms sleeps ~13 ms late) twice as slow as with SDL2. Ignored by SDL2 and the application
+    // output
+    if (!getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES")) tc_setenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "2048");
     tc_mutex = ffa_mutex_create();
     tc_cond = ffa_cond_create();
     REQUIRE(tc_mutex && tc_cond);

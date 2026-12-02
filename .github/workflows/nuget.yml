@@ -148,6 +148,17 @@ jobs:
           name: nupkg
           path: nupkg
 
+      # Archives before 4.3 (a pull request's run packs the latest release's) need the system's SDL2 on Linux; from
+      # 4.3 SDL3 is inside libffaudio and nothing is installed, so this checks what the packaged library needs
+      - name: SDL2 for libraries that need it
+        if: runner.os == 'Linux'
+        run: |
+          unzip -q -o -j nupkg/*.nupkg "runtimes/${{ matrix.rid }}/native/libffaudio.so.4" -d needed || exit 0
+          if readelf -d needed/libffaudio.so.4 | grep 'libSDL2' > /dev/null; then
+            echo "::notice::These libraries are from before 4.3 and need the system's SDL2: installing it"
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-2.0-0
+          fi
+
       # A fresh application restores the package from a folder, with the native libraries from its runtimes/<rid>
       - name: Smoke test
         shell: bash

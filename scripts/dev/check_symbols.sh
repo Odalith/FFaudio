@@ -18,9 +18,11 @@ if [ "${2:-}" = --update ]; then
     echo "abi/ffaudio.symbols: $(wc -l < "$list") functions"
     exit 0
 fi
-if ! diff <(echo "$symbols") "$list" > /dev/null; then
+# The list without CR: a Windows checkout (core.autocrlf) gives it CRLF line ends
+expected=$(tr -d '\r' < "$list")
+if ! diff <(echo "$symbols") <(echo "$expected") > /dev/null; then
     echo "Exported functions differ from abi/ffaudio.symbols (< built library, > list):" >&2
-    diff <(echo "$symbols") "$list" >&2 || true
+    diff <(echo "$symbols") <(echo "$expected") >&2 || true
     echo "If the API change is intended: scripts/dev/check_symbols.sh <lib> --update" >&2
     exit 1
 fi
