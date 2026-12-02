@@ -5,28 +5,30 @@ Threads: everything here runs on one thread (the UI's). A pump thread only waits
 each one to that thread with `post`; the probe and loudness workers do the same with what they find. So no state
 here needs a lock.
 
-The queue: `truth` is the order the user made; `items` is the queue as shown and played, always from top to bottom.
-Without shuffle they are the same. Shuffle shows a shuffled copy of the truth (the current track first, the rest
-after it in random order); turning it off shows the truth again, the current track playing on in its place there.
+The queue is ffaudio's play queue (ffaudio.PlayQueue): up next (the "play next" picks, played first and never
+shuffled), then the queue itself, the order the user made (`truth`), played in that order or shuffled. Turning
+shuffle off continues from the current track in the order the user made. `items` is what the queue pane shows: up
+next, then the queue in play order. Every entry of the play queue has its own Item (`user_key` is the Item's uid),
+which holds what the player knows about it (tags, errors).
 
 How the queue meets ffaudio: ffaudio plays one track and holds at most one queued after it. When the current track
-nears its end, ffaudio says PrepareNext and the engine queues the next item of its own queue (ffaudio.queue()),
-which then starts gaplessly or crossfaded. Every track given to ffaudio has a handle; `handles` maps it back to the
-queue item until the track has ended.
+nears its end, ffaudio says PrepareNext and the engine queues what the play queue says comes next
+(ffaudio.queue()), which then starts gaplessly or crossfaded; when it starts, the play queue is told. Every track
+given to ffaudio has a handle; `handles` maps it back to its Item until the track has ended.
 """
 from __future__ import annotations
 
 import collections
 import concurrent.futures
+import dataclasses
 import os
-import random
 import threading
 from typing import Callable, Optional
 
 import ffaudio
 
 from .effects import Effects
-from .library import Item
+from .library import Item, new_uid
 from .settings import Settings
 
 FADE_CURVES = {"equal_power": ffaudio.FadeCurve.EQUAL_POWER, "linear": ffaudio.FadeCurve.LINEAR,
@@ -42,18 +44,15 @@ class Engine:
         self.s = settings
         self.post = post                        # runs a function on the engine's thread
         self.effects = Effects(settings.effects)
-        self.truth: list[Item] = [Item.from_json(d) for d in settings.queue if isinstance(d, dict) and "path" in d]
-        order = settings.shuffle_order
-        if settings.shuffle and sorted(order) == list(range(len(self.truth))):
-            self.items = [self.truth[i] for i in order]
-        else:
-            self.items = list(self.truth)           # the queue as shown and played
-            if self.truth:
-                settings.shuffle = False            # no valid shuffled order saved: show the truth
+        self.q = ffaudio.PlayQueue()
+        # Repeat one is ffaudio's loop (gapless); the play queue repeats the whole queue
+        self.q.set_repeat(ffaudio.Repeat.ALL if settings.repeat == "all" else ffaudio.Repeat.OFF)
+        self.by_key: dict[str, Item] = {}       # user_key -> Item, for every entry of the play queue
+        self.items: list[Item] = []             # the queue pane: up next, then the queue in play order
+        self.truth: list[Item] = []             # the queue in the order the user made
         self.current: Optional[Item] = None     # the one being heard
         self.handles: dict[int, Item] = {}      # every track ffaudio has and has not ended yet
         self.next_handle = 0                    # the track queued in ffaudio after the current one
-        self.cursor = 0                         # where the current item is (or was) in `items`
         self.device: Optional[ffaudio.Device] = None
         self.buffering: Optional[ffaudio.Buffering] = None
         self.stream_title = ""                  # a stream's "now playing"
@@ -64,9 +63,73 @@ class Engine:
         self._probe = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="probe")
         self._probing: set[int] = set()
         self._resume: Optional[tuple[Item, float]] = None
-        if 0 <= settings.current < len(self.items):
-            self.cursor = settings.current
-            self._resume = (self.items[settings.current], settings.position)
+        self._restore()
+
+    def _restore(self) -> None:
+        """The saved session: the queue, its shuffled order, up next and where it was."""
+        s = self.s
+        for d in s.queue:
+            if isinstance(d, dict) and "path" in d:
+                self._add_entry(self.q.playlist, Item.from_json(d), -1)
+        ids = self.q.playlist.ids
+        order = s.shuffle_order
+        if s.shuffle and ids and sorted(order) == list(range(len(ids))):
+            self.q.set_order([ids[i] for i in order])
+        elif s.shuffle and ids:
+            s.shuffle = False                   # no valid shuffled order saved: the order the user made
+        for d in s.up_next:
+            if isinstance(d, dict) and "path" in d:
+                self._add_entry(self.q.up_next, Item.from_json(d), -1)
+        play_order = self.q.order
+        if 0 <= s.current < len(play_order):
+            e = play_order[s.current]
+            self.q.set_current(e.id)
+            self._resume = (self.by_key[e.user_key], s.position)
+        self._refresh()
+
+    #+-----------------------------------------------------+
+    #| The play queue and its Items                        |
+    #+-----------------------------------------------------+
+
+    def _add_entry(self, pl: ffaudio.Playlist, it: Item, index: int) -> int:
+        id = pl.add(it.path, index, title=it.title or None, start_seconds=it.start, length_seconds=it.length,
+                    replaygain=it.replaygain, user_key=str(it.uid))
+        self.by_key[str(it.uid)] = it
+        return id
+
+    def _item(self, e: Optional[ffaudio.PlaylistEntry]) -> Optional[Item]:
+        return self.by_key.get(e.user_key) if e else None
+
+    def _entry_id(self, it: Item) -> tuple[Optional[ffaudio.Playlist], int]:
+        """Where an Item's entry is (up next or the queue) and its id; (None, 0) when it is in neither."""
+        key = str(it.uid)
+        for pl in (self.q.up_next, self.q.playlist):
+            for e in pl:
+                if e.user_key == key:
+                    return pl, e.id
+        return None, 0
+
+    def _refresh(self) -> None:
+        """Brings `items` and `truth` up to date with the play queue, and drops Items that left it."""
+        up = [self._item(e) for e in self.q.up_next]
+        order = [self._item(e) for e in self.q.order]
+        self.truth = [self._item(e) for e in self.q.playlist]
+        self.items = [it for it in up + order if it is not None]
+        live = {str(it.uid) for it in self.items}
+        if self.current is not None:
+            live.add(str(self.current.uid))
+        live.update(str(it.uid) for it in self.handles.values())
+        for e in self.q.history:
+            live.add(e.user_key)
+        self.by_key = {k: v for k, v in self.by_key.items() if k in live}
+
+    def in_up_next(self, it: Item) -> bool:
+        key = str(it.uid)
+        return any(e.user_key == key for e in self.q.up_next)
+
+    @property
+    def up_next_count(self) -> int:
+        return len(self.q.up_next)
 
     #+-----------------------------------------------------+
     #| Listeners (the UI)                                  |
@@ -115,13 +178,17 @@ class Engine:
             pass
 
     def save_session(self) -> None:
-        self.s.queue = [it.to_json() for it in self.truth]
-        index = {id(it): i for i, it in enumerate(self.truth)}
-        self.s.shuffle_order = [index[id(it)] for it in self.items] if self.s.shuffle else []
-        cur = self.current if self.current in self.items else None
-        self.s.current = self.items.index(cur) if cur else -1
+        entries = list(self.q.playlist)
+        self.s.queue = [self.by_key[e.user_key].to_json() for e in entries]
+        index = {e.id: i for i, e in enumerate(entries)}
+        play_order = self.q.order
+        self.s.shuffle_order = [index[e.id] for e in play_order] if self.q.shuffled else []
+        self.s.up_next = [self.by_key[e.user_key].to_json() for e in self.q.up_next]
+        cur = self.q.current
+        pos = next((i for i, e in enumerate(play_order) if cur and e.id == cur.id), -1)
+        self.s.current = pos if self.current is not None or self._resume else -1
         st = ffaudio.status() if self._running else None
-        self.s.position = st.position if st and st.position > 0 and cur else 0.0
+        self.s.position = st.position if st and st.position > 0 and pos >= 0 else 0.0
         try:
             self.s.save()
         except OSError as e:
@@ -218,35 +285,22 @@ class Engine:
     def set_repeat(self, mode: str) -> None:
         self.s.repeat = mode
         ffaudio.set_loop_count(-1 if mode == "one" else 0)   # the track: ffaudio loops it, gaplessly
+        self.q.set_repeat(ffaudio.Repeat.ALL if mode == "all" else ffaudio.Repeat.OFF)
         self._requeue()
         self._emit("state")
 
     def toggle_shuffle(self) -> None:
-        """Shuffle the queue as shown (the current track first), or show the order the user made again."""
-        self.s.shuffle = not self.s.shuffle
-        cur = self.current if self.current in self.truth else None
-        if self.s.shuffle:
-            rest = [it for it in self.truth if it is not cur]
-            random.shuffle(rest)
-            self.items = ([cur] if cur else []) + rest
-        else:
-            self.items = list(self.truth)
-        self._recursor()
-        self._emit("queue")
-        self._requeue()
+        """Shuffle the queue (the current track first), or play it in the order the user made again."""
+        self.q.set_shuffle(not self.q.shuffled)
+        self.s.shuffle = self.q.shuffled
+        self._changed()
         self._emit("state")
 
-    def _recursor(self) -> None:
-        if self.current in self.items:
-            self.cursor = self.items.index(self.current)
-        else:
-            self.cursor = min(self.cursor, len(self.items))
-
-    def _sync(self) -> None:
-        """Without shuffle the queue as shown is the truth."""
-        if not self.s.shuffle:
-            self.items = list(self.truth)
-        self._recursor()
+    def _changed(self) -> None:
+        """The play queue changed: show it, and queue what comes next now."""
+        self._refresh()
+        self._emit("queue")
+        self._requeue()
 
     #+-----------------------------------------------------+
     #| Playback                                            |
@@ -266,8 +320,12 @@ class Engine:
         self.handles[h] = item
         self.next_handle = 0
         self._resume = (item, at) if at > 0 else None
-        if item in self.items:
-            self.cursor = self.items.index(item)
+        # The queue goes on from it now: ffaudio's PrepareNext for it can come before its TrackStarted
+        _, id = self._entry_id(item)
+        if id:
+            self.q.set_current(id)
+            self._refresh()
+            self._emit("queue")
 
     def play_pause(self) -> None:
         st = ffaudio.status()
@@ -275,8 +333,12 @@ class Engine:
             ffaudio.pause(not st.paused)
         elif self._resume:
             self.play_item(*self._resume)
-        elif self.items:
-            self.play_item(self.items[min(self.cursor, len(self.items) - 1)])
+        else:
+            it = self._item(self.q.current) or self._item(self.q.peek_next())
+            if it is None and self.items:
+                it = self.items[0]
+            if it:
+                self.play_item(it)
         self._emit("state")
 
     def stop(self) -> None:
@@ -287,23 +349,22 @@ class Engine:
         if self.next_handle:
             ffaudio.skip()                   # the queued track takes over, per the skip fade
             return
-        nxt = self._next_item(self.current, user=True)
-        if nxt:
-            self.play_item(nxt)
+        it = self._item(self.q.next())
+        if it:
+            self._refresh()
+            self._emit("queue")
+            self.play_item(it)
 
     def previous(self) -> None:
         st = ffaudio.status()
         if st.handle and st.position > 3:
             ffaudio.seek(0)
             return
-        prev = None
-        if self.current in self.items:
-            i = self.items.index(self.current)
-            prev = self.items[i - 1] if i > 0 else (self.items[-1] if self.s.repeat == "all" else None)
-        elif self.items:
-            prev = self.items[max(0, min(self.cursor, len(self.items)) - 1)]
-        if prev:
-            self.play_item(prev)
+        it = self._item(self.q.previous())   # back through what played
+        if it:
+            self._refresh()
+            self._emit("queue")
+            self.play_item(it)
         elif st.handle:
             ffaudio.seek(0)
 
@@ -320,32 +381,27 @@ class Engine:
         if ffaudio.status().handle:
             ffaudio.seek_fraction(min(max(fraction, 0.0), 1.0))
 
-    def _next_item(self, after: Optional[Item], user: bool = False) -> Optional[Item]:
-        """The one after `after` in the queue as shown (shuffled or not, it always plays top to bottom)."""
-        if not self.items:
-            return None
-        if after is not None and after in self.items:
-            i = self.items.index(after) + 1
-        else:
-            i = min(self.cursor, len(self.items))   # it was removed: what took its place
-        if i >= len(self.items):
-            return self.items[0] if self.s.repeat == "all" or (user and self.s.repeat != "off") else None
-        return self.items[i]
+    def _next_playable(self) -> Optional[Item]:
+        """What comes next; entries that failed already are passed (ffaudio would ask again after the same track)."""
+        for _ in range(len(self.items) + 1):
+            e = self.q.peek_next()
+            it = self._item(e)
+            if it is None or not it.error:
+                return it
+            self.q.set_current(e.id)         # past it, as if it had played
+            self._refresh()
+        return None
 
-    def _queue_next(self, after: Optional[Item]) -> None:
-        for _ in range(len(self.items)):
-            nxt = self._next_item(after)
+    def _queue_next(self) -> None:
+        while True:
+            nxt = self._next_playable()
             if nxt is None:
                 return
-            if nxt.error:   # failed already (ffaudio then asks again, after the same track): go past it
-                after = nxt
-                continue
             try:
                 h = ffaudio.queue(nxt.path, nxt.play_options())
             except ffaudio.Error as e:
                 nxt.error = str(e)
                 self._emit("item", nxt)
-                after = nxt
                 continue
             self.handles[h] = nxt
             self.next_handle = h
@@ -355,14 +411,14 @@ class Engine:
         """The queue or the order changed: what ffaudio holds as next may no longer be it."""
         if not self.next_handle:
             return
-        want = self._next_item(self.current)
+        want = self._item(self.q.peek_next())
         if want is self.handles.get(self.next_handle):
             return
         if want is None:
             ffaudio.clear_queue()
             self.next_handle = 0
         else:
-            self._queue_next(self.current)   # replaces the queued track
+            self._queue_next()               # replaces the queued track
 
     #+-----------------------------------------------------+
     #| Events                                              |
@@ -395,8 +451,11 @@ class Engine:
                 self.next_handle = 0
             if item:
                 self.current, item.error, self.stream_title, self.buffering = item, "", "", None
-                if item in self.items:
-                    self.cursor = self.items.index(item)
+                _, id = self._entry_id(item)
+                if id:
+                    self.q.set_current(id)   # an up next pick leaves up next; the queue goes on from here
+                    self._refresh()
+                    self._emit("queue")
                 if self._resume and self._resume[0] is item:
                     ffaudio.seek(self._resume[1])
                 self._resume = None
@@ -414,10 +473,7 @@ class Engine:
                 self._emit("current", None)
             self._emit("state")
         elif isinstance(ev, ffaudio.PrepareNext):
-            after = self.handles.get(ev.handle) or self.current
-            if ev.handle == 0 and not self.handles:
-                after = self.current   # a failed track, nothing playing: go on after it
-            self._queue_next(after)
+            self._queue_next()
         elif isinstance(ev, ffaudio.Buffering):
             self.buffering = ev if ev.active else None
             self._emit("state")
@@ -435,74 +491,70 @@ class Engine:
         """At the end of the queue; while shuffled, at random places among the tracks still to come."""
         if not items:
             return
-        self.truth.extend(items)
-        if self.s.shuffle:
-            first = self.cursor + 1 if self.current in self.items else self.cursor
-            for it in items:
-                self.items.insert(random.randint(min(first, len(self.items)), len(self.items)), it)
-        self._sync()
+        for it in items:
+            self._add_entry(self.q.playlist, it, -1)
         self.probe(items)
-        self._emit("queue")
+        self._changed()
         if play:
             self.play_item(items[0])
-        else:
-            self._requeue()
 
     def add_next(self, items: list[Item]) -> None:
-        """Right after the current track, in the truth and in the queue as shown."""
+        """Into up next, in front: they play right after the current track, before the rest of the queue."""
         if not items:
             return
-        cur = self.current
-        t = self.truth.index(cur) + 1 if cur in self.truth else min(self.cursor, len(self.truth))
-        self.truth[t:t] = items
-        if self.s.shuffle:
-            v = self.items.index(cur) + 1 if cur in self.items else min(self.cursor, len(self.items))
-            self.items[v:v] = items
-        self._sync()
+        for i, it in enumerate(items):
+            self._add_entry(self.q.up_next, it, i)
         self.probe(items)
-        self._emit("queue")
-        self._requeue()
+        self._changed()
+
+    def play_next(self, item: Item) -> None:
+        """A row of the queue to play next: a pick of up next moves to its front; a track of the queue gets a copy
+        in up next (it stays in the queue too)."""
+        pl, id = self._entry_id(item)
+        if pl is None:
+            return
+        if self.in_up_next(item):
+            self.q.up_next.move(id, 0)
+            self._changed()
+        else:
+            self.add_next([dataclasses.replace(item, uid=new_uid(), error="")])
 
     def remove(self, items: list[Item]) -> None:
-        gone = set(id(it) for it in items)
-        before = [it for it in self.items[:self.cursor] if id(it) in gone]
-        self.truth = [it for it in self.truth if id(it) not in gone]
-        self.items = [it for it in self.items if id(it) not in gone]
-        self.cursor = max(0, self.cursor - len(before))
-        self._sync()
-        self._emit("queue")
-        self._requeue()
+        for it in items:
+            pl, id = self._entry_id(it)
+            if pl is not None:
+                pl.remove(id)
+        self._changed()
 
     def move(self, item: Item, delta: int) -> int:
-        """Moves it in the queue as shown; while shuffled that is the shuffle's order, the truth stays as it is."""
-        order = self.items if self.s.shuffle else self.truth
-        i = order.index(item)
-        j = max(0, min(i + delta, len(order) - 1))
-        if i != j:
-            order.insert(j, order.pop(i))
-            self._sync()
-            self._emit("queue")
-            self._requeue()
-        return self.items.index(item)
+        """Moves it in the queue as shown: within up next, or in the play order (while shuffled only there)."""
+        pl, id = self._entry_id(item)
+        if pl is not None:
+            section = list(self.q.up_next) if pl is self.q.up_next else self.q.order
+            i = next(k for k, e in enumerate(section) if e.id == id)
+            j = max(0, min(i + delta, len(section) - 1))
+            if i != j:
+                self.q.move(id, j)
+                self._changed()
+        return self.items.index(item) if item in self.items else 0
 
     def clear(self) -> None:
-        self.truth, self.items = [], []
-        self.cursor = 0
-        self._emit("queue")
-        self._requeue()
+        self.q.playlist.clear()
+        self.q.up_next.clear()
+        self._changed()
 
     def sort(self, key: str) -> None:
-        """Sorts the truth; a sorted queue is not a shuffled one, so shuffle goes off."""
+        """Sorts the queue (the order the user made); a sorted queue is not a shuffled one, so shuffle goes off."""
         keys = {"title": lambda it: it.display_title.lower(), "artist": lambda it: (it.display_artist.lower(),
                 it.display_album.lower(), it.info.disc_number if it.info else 0,
                 it.info.track_number if it.info else it.number), "album": lambda it: (it.display_album.lower(),
                 it.info.disc_number if it.info else 0, it.info.track_number if it.info else it.number),
                 "path": lambda it: (it.path, it.start)}
-        self.truth.sort(key=keys[key])
+        k = keys[key]
+        self.q.playlist.sort_by(lambda e: k(self.by_key[e.user_key]))
+        self.q.set_shuffle(False)
         self.s.shuffle = False
-        self._sync()
-        self._emit("queue")
-        self._requeue()
+        self._changed()
         self._emit("state")
 
     def find(self, paths: set, folder: Optional[str] = None) -> list[Item]:

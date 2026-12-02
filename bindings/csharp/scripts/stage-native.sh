@@ -6,12 +6,12 @@
 #   stage-native.sh <archives-dir> <out-dir> [--require-all]
 #
 # <archives-dir> holds the archives of one release, as attached to it (ffaudio-<v>-linux-x86_64.tar.xz,
-# -windows-x86_64.zip, -macos-x86_64.tar.gz, -macos-arm64.tar.gz) and their .sha256 files. Each is checked and
-# unpacked; the libraries keep the names their dependents load them by:
-#   linux-x64   lib/*.so.<n> (the sonames, symlinks followed; RUNPATH $ORIGIN finds the others)
+# -linux-arm64.tar.xz (since 4.2), -windows-x86_64.zip, -macos-x86_64.tar.gz, -macos-arm64.tar.gz) and their .sha256
+# files. Each is checked and unpacked; the libraries keep the names their dependents load them by:
+#   linux-x64/-arm64  lib/*.so.<n> (the sonames, symlinks followed; RUNPATH $ORIGIN finds the others)
 #   win-x64     bin/*.dll
 #   osx-x64/-arm64  every library in lib/ under its install name (@rpath/<name>, read with otool: run this on macOS)
-# --require-all fails when one of the four is missing (a release); otherwise a missing one is left out with a note.
+# --require-all fails when one of them is missing (a release); otherwise a missing one is left out with a note.
 # The libraries are copied unchanged: the macOS ones keep their code signatures.
 set -euo pipefail
 
@@ -31,7 +31,8 @@ sha256_check() { # <file>: against <file>.sha256 when there is one
 }
 
 staged=0
-for spec in linux-x64:linux-x86_64.tar.xz:libffaudio.so.4 win-x64:windows-x86_64.zip:libffaudio.dll \
+for spec in linux-x64:linux-x86_64.tar.xz:libffaudio.so.4 linux-arm64:linux-arm64.tar.xz:libffaudio.so.4 \
+            win-x64:windows-x86_64.zip:libffaudio.dll \
             osx-x64:macos-x86_64.tar.gz:libffaudio.4.dylib osx-arm64:macos-arm64.tar.gz:libffaudio.4.dylib; do
     rid=${spec%%:*}
     rest=${spec#*:}
@@ -56,7 +57,7 @@ for spec in linux-x64:linux-x86_64.tar.xz:libffaudio.so.4 win-x64:windows-x86_64
     dest="$out/runtimes/$rid/native"
     mkdir -p "$dest"
     case "$rid" in
-        linux-x64)
+        linux-x64|linux-arm64)
             for f in "$root"/lib/*.so.*; do
                 n=$(basename "$f")
                 case "$n" in *.so.*.*) continue ;; esac   # the fully versioned file: its soname link is taken

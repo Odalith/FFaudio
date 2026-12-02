@@ -30,6 +30,13 @@ The goal: a full-featured, high-quality player engine that covers ~98% of music 
 - **Cue sheets and chapters**: albums in one file with a `.cue` sheet (or one embedded in the file) and audiobooks
   with chapters play as separate tracks that join without a gap and without a sample lost; any range of a file plays
   like a track of its own, and seeks are exact to the sample
+- **Playlists and a play queue**: lists with ids that copies keep (insert anywhere, move, sort by built-in keys or
+  your own), and a queue of what plays: up next, the playlist in order or shuffled (shuffle keeps your order, and
+  turning it off continues from the current track), repeat, and previous through what was heard. It only keeps the
+  order; you play the entries, gaplessly, as before
+- **Decoded audio and waveforms**: any file or URL as float samples in the format you ask for, without the player
+  (export, transcoding, another audio engine), with exact ranges and seeks; and waveform data for seek bars
+- **Lyrics**: `.lrc` files next to a track and lyrics tags, synced (LRC times) or plain
 - **Level meters and spectrum**: peak and RMS per channel and an FFT spectrum of what is being heard, for VU meters
   and visualizers, read from any thread without ever holding up the audio
 - **Filters**: any FFmpeg filtergraph per track and/or globally, changeable while playing, with helpers for
@@ -51,8 +58,8 @@ The goal: a full-featured, high-quality player engine that covers ~98% of music 
 - LGPL-2.1
 
 ## Downloads
-[Releases](https://github.com/Odalith/ffAudio/releases) have ready-built archives for Linux x86_64, Windows
-x86_64 (MinGW/UCRT) and macOS (x86_64 for macOS 10.15+, arm64 for macOS 11+). Each contains ffaudio, an LGPL build of
+[Releases](https://github.com/Odalith/ffAudio/releases) have ready-built archives for Linux (x86_64, and arm64 since
+4.2; glibc 2.39+), Windows x86_64 (MinGW/UCRT) and macOS (x86_64 for macOS 10.15+, arm64 for macOS 11+). Each contains ffaudio, an LGPL build of
 FFmpeg trimmed for audio playback (every audio decoder, demuxer and audio filter, and http/https for streams; no
 encoders or video) and soxr (and bs2b on Linux and Windows), with headers, pkg-config and CMake files
 (`find_package(ffaudio)`). The Windows and macOS archives also have SDL2; on Linux SDL2 comes from the system. The
@@ -339,6 +346,57 @@ embedded `CUESHEET` tag (FLAC, WavPack, APE) comes first, then a FLAC `CUESHEET`
 Matroska, MP3 `CHAP` frames). A sheet written for a `.wav` that was later encoded finds the `.flac` (or `.wv`, `.ape`,
 ...) next to it. `au_playlist_read()` refuses cue sheets (`AU_ERR_UNSUPPORTED`), as their lines are not paths.
 
+### Playlists and the play queue
+`AuPlaylist` is a list you keep in order; `AuPlayQueue` says what plays and what comes next. Neither plays anything:
+the queue tells you what to `au_queue()`, and you tell it what started.
+```c
+#include <ffaudio_playlist.h>
+
+static AuPlayQueue *q;
+static int32_t queued_handle;
+static int64_t queued_id;
+
+static void queue_next(void) {   // on AU_EVENT_PREPARE_NEXT, and after changing the queue
+    const AuPlaylistEntry *e = au_play_queue_peek_next(q);
+    if (!e || e->id == queued_id) return;
+    AuPlayOptions *o = au_play_options_create();
+    au_play_options_set_range(o, e->start_seconds, e->length_seconds);   // a cue track's range
+    au_play_options_set_replaygain(o, &e->replaygain);                   // none: the cache, then the tags
+    queued_handle = au_queue(e->path, o);
+    queued_id = e->id;
+    au_play_options_free(o);
+}
+
+// in on_event:
+//   AU_EVENT_PREPARE_NEXT:  queue_next();
+//   AU_EVENT_TRACK_STARTED: if (ev->handle == queued_handle) { au_play_queue_set_current(q, queued_id); queued_id = 0; }
+
+AuPlaylist *album = au_playlist_create();
+au_playlist_add(album, -1, "/music/a.flac");                 // ids name the entries from now on
+au_playlist_add(album, -1, "/music/b.flac");
+au_playlist_sort(album, AU_SORT_TITLE, false);               // stable; or your own order with au_playlist_set_order()
+
+q = au_play_queue_create();
+au_play_queue_set_shuffle(q, true);
+au_play_queue_set_playlist(q, album, 0);                     // a copy, with the same ids
+au_playlist_add(au_play_queue_up_next(q), 0, "/music/request.flac");   // "play next": before the rest
+const AuPlaylistEntry *first = au_play_queue_peek_next(q);
+queued_id = first->id;
+queued_handle = au_play(first->path, NULL);
+```
+The queue is `history ← current → up next → the queue's playlist`. Up next holds explicit picks ("play next" at
+its front, "add to queue" at its end): it plays first, is never shuffled, and every entry leaves it when it starts.
+The queue's playlist is a copy of yours with the same ids, so its rows can be matched with your playlist's; edit it
+with the same `au_playlist_*()` functions (`au_play_queue_playlist()`). Shuffle plays it in a random order from the
+current entry on; entries added while shuffled get a random place among those not played yet; turning shuffle off
+continues from the current entry in your order, and sorting while shuffled keeps the shuffled order until then.
+`au_play_queue_keep_order()` makes a shuffled order your order. Repeat all plays the same order again. A skip
+button calls `au_skip()` (the queued entry takes over, crossfaded); `au_play_queue_previous()` goes back through
+what was heard, and `au_play_queue_set_playlist(q, list, id)` starts another playlist at an entry (up next and the
+history stay, unless `au_play_queue_set_clear_on_new_playlist()`). Entries carry a key of yours (`user_key`, e.g.
+a database id) for everything ffaudio does not know about them; sort by it with `au_playlist_sort_with()`. A list
+or queue is used by one thread at a time (e.g. handle events with `au_poll_event()` on the UI thread).
+
 ### 5. ReplayGain and metadata
 ```c
 const AuReplayGainSettings rg = {
@@ -398,6 +456,21 @@ The gain is applied in the mixer as a per-track multiplication of the float samp
 fades and before the master volume, so changing it never rebuilds a filter graph.
 Tag names are FFmpeg's normalized ones (`title`, `artist`, `album`, `album_artist`, `date`, `track`, `disc`, ...);
 `au_media_tag()` is case-insensitive and also finds common alternative spellings; `info->tags` has them all.
+
+### Lyrics
+```c
+const AuLyrics *ly = au_lyrics_read("/music/song.flac", NULL);   // song.lrc next to it, else the tags
+if (ly) {
+    const int i = au_lyrics_line_at(ly, status.position);         // the line being sung (synced lyrics)
+    if (i >= 0) printf("%s\n", ly->lines[i]->text);
+    au_lyrics_release(ly);
+}
+```
+A `.lrc` file with the track's name next to it comes first, then the file's lyrics tags (ID3 `USLT`, Vorbis comment
+`LYRICS` / `UNSYNCEDLYRICS`, MP4, APEv2, Matroska). Text with LRC times (`[mm:ss.xx]`, several per line, `[offset:]`)
+is synced, with its lines in time order; word times (`<mm:ss.xx>`) are taken out. Plain lyrics come split into lines
+with no times. ID3 `SYLT` frames are not read yet (FFmpeg does not pass them on). Times count from the start of the
+file, not of a cue track in it.
 
 ### 6. Measuring loudness
 Files without ReplayGain/R128 tags (most libraries) can be measured with `ffaudio_loudness.h`. It is separate from
@@ -517,6 +590,32 @@ taken off). The audio callback copies the mix into a history buffer without ever
 check nothing was overwritten meanwhile, so any thread can read, as often as it likes. The first call turns this on;
 programs that never call them pay nothing. The FFT runs on the thread that calls `au_spectrum_read()`.
 
+### Decoded audio and waveforms
+The decoder helper (`ffaudio_decoder.h`) hands a file to the application instead of the speakers, as float samples
+in the format asked for, without the player and without `au_init()`:
+```c
+#include <ffaudio_decoder.h>
+
+AuDecodeOptions *o = au_decode_options_create();
+au_decode_options_set_format(o, 2, 48000);               // 0 = the file's own
+au_decode_options_set_range(o, 60.0, 30.0);              // half a minute from 1:00, exact to the sample
+AuDecoder *d = au_decoder_open("/music/song.flac", o, NULL);
+au_decode_options_free(o);
+float buf[4096 * 2];
+int n;
+while (d && (n = au_decoder_read(d, buf, 4096)) > 0) write_out(buf, n);   // n frames, interleaved
+au_decoder_close(d);
+
+const AuWaveform *w = au_waveform_analyze("/music/song.flac", NULL, 800, NULL, NULL, NULL);
+for (int i = 0; w && i < w->count; i++) draw_bar(i, w->min[i], w->max[i]);
+au_waveform_release(w);
+```
+What comes out is the file as decoded: the player's ReplayGain, volume, filters and speed are not applied (the
+decode options have their own filters). Encoder delay and padding are removed, seeks are exact, URLs work (with
+`au_decoder_interrupt()` from another thread to end a read that waits for the network), and chained Ogg files come
+out in one format. The waveform is the lowest and highest sample and the RMS level of equal slices of a file, over
+all channels (1 channel in the options gives the mono mix's); a range in the options gives a cue track's.
+
 ### 7. Surround files and the output format
 By default the output uses the device's own channel count and sample rate. Files with more channels than the
 output are mixed down; files with fewer are spread onto the matching speakers.
@@ -558,7 +657,8 @@ FFAudio.Play("/music/song.flac");
 await foreach (var e in FFAudio.ReadEventsAsync(token))
     if (e is TrackEndedEvent { Error: not ResultCode.Ok } failed) Console.WriteLine("could not play: " + failed.Message);
 ```
-`bindings/python` has bindings for every public header (ctypes, nothing to compile; [its README](bindings/python/README.md)):
+`bindings/python` has bindings for every public header (ctypes, nothing to compile; [its README](bindings/python/README.md)),
+on PyPI from 4.2 with the libraries inside: `pip install ffaudio`.
 ```python
 import ffaudio
 ffaudio.init("My Player")
@@ -606,6 +706,8 @@ So:
   1 add later. Those are clipped at full scale by the last step.
 - Source filters see the samples as stored; every later filter sees the output's rate and channels.
 - The meters show the music after ReplayGain and fades (silent while paused), before the volume knob.
+- The decoder helper (`au_decoder_read()`, `au_waveform_analyze()`) is not the player: it goes demuxer, decoder,
+  trim, resampler, its own filters, and hands that out, with none of the settings above.
 
 ## Events and threads
 - `on_event` runs on ffaudio's control thread, one event at a time, never on the audio callback. Without it, events
@@ -779,9 +881,9 @@ how the event-order bug above was found.
 - [x] Metadata API and probing a file without playing it
 - [x] Embedded cover art
 - [x] Playlist files (.m3u, .m3u8, .pls)
-- [ ] Playlist organizer (an ordered list with append/insert helpers and history)
-- [ ] Waveform data for seek bars (min/max/RMS per slice of a file, read only, cacheable like the gains)
-- [ ] Lyrics: embedded tags (USLT, SYLT, LYRICS) and `.lrc` files next to the track, with timed lines
+- [x] Playlists and a play queue: up next, shuffle that keeps your order, repeat, history (4.2)
+- [x] Waveform data for seek bars (min/max/RMS per slice of a file; 4.2). Not cached yet
+- [x] Lyrics: lyrics tags and `.lrc` files next to the track, with timed lines (4.2). ID3 `SYLT` not yet
 - [ ] Silence-aware crossfades and "skip silence": each track's real start and end (from the analysis), for
   crossfades that start where the music fades, tighter gapless albums, and podcasts
 - [ ] OS media controls (MPRIS on Linux, System Media Transport Controls on Windows, Now Playing on macOS): media
@@ -796,13 +898,17 @@ how the event-order bug above was found.
 - [x] Cue sheets and chapters, sample-exact gapless playback of track ranges inside one file
 - [x] Verified multichannel (5.1/7.1) playback, configurable downmixing and upmixing
 - [x] Device added/removed notifications for the application
+- [x] Decoded audio for the application: the decoder helper, a file or stream to float samples in the format asked
+  for, without the player (4.2)
+- [ ] The player rendering into the application's own audio output (`au_render()` from its audio thread instead of
+  SDL's callback, with gapless, crossfades, ReplayGain, filters and meters; also faster than real time, offline)
 - [ ] SDL3 port, or native audio backends instead of SDL
 - [x] Release binaries for Linux, Windows and macOS (Intel and Apple silicon)
-- [ ] Linux arm64 release archives and NuGet runtime
+- [x] Linux arm64 release archives and NuGet runtime (4.2)
 - [x] Test macOS (Intel on real hardware; Apple silicon in CI only so far)
 - [ ] Test Android and iOS
 - [x] C# bindings for this API (`bindings/csharp`, replacing the separate FFAudioSharp project)
 - [x] A NuGet package that bundles the native libraries (`Odalith.FFAudioSharp`, from 4.1.0)
-- [ ] Python bindings on PyPI (`pip install ffaudio`), published with each release
+- [x] Python bindings on PyPI (`pip install ffaudio`), published with each release (4.2)
 
 Note: this project is not affiliated with FFmpeg, FFplay, or their authors.

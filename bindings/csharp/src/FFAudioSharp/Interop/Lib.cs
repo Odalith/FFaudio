@@ -83,6 +83,10 @@ internal static unsafe partial class Lib
     [LibraryImport(Name)] public static partial void au_media_info_release(AuMediaInfo* info);
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial byte* au_media_tag(AuMediaInfo* info, string key);
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuPicture* au_media_picture(string path, int type, int* out_error);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuLyrics* au_lyrics_read(string path_or_url, int* out_error);
+    [LibraryImport(Name)] public static partial AuLyrics* au_lyrics_parse(byte* text, nuint length, int* out_error);
+    [LibraryImport(Name)] public static partial int au_lyrics_line_at(AuLyrics* lyrics, double seconds);
+    [LibraryImport(Name)] public static partial void au_lyrics_release(AuLyrics* lyrics);
     [LibraryImport(Name)] public static partial void au_picture_release(AuPicture* picture);
 
     [LibraryImport(Name)] public static partial void au_get_status(AuStatus* @out);
@@ -164,4 +168,77 @@ internal static unsafe partial class Lib
     [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuCueSheet* au_cue_read(string path_or_url, int* out_error);
     [LibraryImport(Name)] public static partial AuCueSheet* au_cue_parse(byte* text, nuint length, byte* @base, int* out_error);
     [LibraryImport(Name)] public static partial void au_cue_release(AuCueSheet* sheet);
+
+    [LibraryImport(Name)] public static partial nint au_playlist_create();
+    [LibraryImport(Name)] public static partial nint au_playlist_copy(nint playlist);
+    [LibraryImport(Name)] public static partial void au_playlist_free(nint playlist);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial long au_playlist_add(nint playlist, int index, string path);
+    [LibraryImport(Name)] public static partial long au_playlist_add_from(nint playlist, int index, nint source, long id);
+    [LibraryImport(Name)] public static partial int au_playlist_add_list(nint playlist, int index, nint source);
+    [LibraryImport(Name)] public static partial int au_playlist_add_file(nint playlist, int index, AuPlaylistFile* file);
+    [LibraryImport(Name)] public static partial int au_playlist_add_cue(nint playlist, int index, AuCueSheet* sheet);
+    [LibraryImport(Name)] public static partial int au_playlist_remove(nint playlist, long id);
+    [LibraryImport(Name)] public static partial int au_playlist_clear(nint playlist);
+    [LibraryImport(Name)] public static partial int au_playlist_move(nint playlist, long id, int index);
+    [LibraryImport(Name)] public static partial int au_playlist_set_order(nint playlist, long* ids, int count);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_playlist_set_title(nint playlist, long id, string? title);
+    [LibraryImport(Name)] public static partial int au_playlist_set_duration(nint playlist, long id, double seconds);
+    [LibraryImport(Name)] public static partial int au_playlist_set_range(nint playlist, long id, double start_seconds, double length_seconds);
+    [LibraryImport(Name)] public static partial int au_playlist_set_replaygain(nint playlist, long id, AuReplayGain* replaygain);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_playlist_set_user_key(nint playlist, long id, string? key);
+    [LibraryImport(Name)] public static partial int au_playlist_count(nint playlist);
+    [LibraryImport(Name)] public static partial AuPlaylistEntry* au_playlist_at(nint playlist, int index);
+    [LibraryImport(Name)] public static partial AuPlaylistEntry* au_playlist_find(nint playlist, long id);
+    [LibraryImport(Name)] public static partial int au_playlist_index_of(nint playlist, long id);
+    [LibraryImport(Name)] public static partial int au_playlist_sort(nint playlist, int key, [MarshalAs(UnmanagedType.U1)] bool descending);
+    [LibraryImport(Name)] public static partial int au_playlist_sort_with(nint playlist, void* compare, void* user);
+
+    [LibraryImport(Name)] public static partial nint au_play_queue_create();
+    [LibraryImport(Name)] public static partial void au_play_queue_free(nint queue);
+    [LibraryImport(Name)] public static partial int au_play_queue_set_playlist(nint queue, nint playlist, long start_id);
+    [LibraryImport(Name)] public static partial nint au_play_queue_playlist(nint queue);
+    [LibraryImport(Name)] public static partial nint au_play_queue_up_next(nint queue);
+    [LibraryImport(Name)] public static partial int au_play_queue_set_shuffle(nint queue, [MarshalAs(UnmanagedType.U1)] bool on);
+    [LibraryImport(Name)] [return: MarshalAs(UnmanagedType.U1)] public static partial bool au_play_queue_shuffled(nint queue);
+    [LibraryImport(Name)] public static partial int au_play_queue_set_repeat(nint queue, int mode);
+    [LibraryImport(Name)] public static partial int au_play_queue_set_history_size(nint queue, int entries);
+    [LibraryImport(Name)] public static partial int au_play_queue_set_clear_on_new_playlist(nint queue, [MarshalAs(UnmanagedType.U1)] bool clear);
+    [LibraryImport(Name)] public static partial int au_play_queue_set_shuffle_seed(nint queue, ulong seed);
+    [LibraryImport(Name)] public static partial AuPlaylistEntry* au_play_queue_current(nint queue);
+    [LibraryImport(Name)] public static partial AuPlaylistEntry* au_play_queue_peek_next(nint queue);
+    [LibraryImport(Name)] public static partial int au_play_queue_set_current(nint queue, long id);
+    [LibraryImport(Name)] public static partial AuPlaylistEntry* au_play_queue_next(nint queue);
+    [LibraryImport(Name)] public static partial AuPlaylistEntry* au_play_queue_previous(nint queue);
+    [LibraryImport(Name)] public static partial int au_play_queue_order_count(nint queue);
+    [LibraryImport(Name)] public static partial AuPlaylistEntry* au_play_queue_order_at(nint queue, int position);
+    [LibraryImport(Name)] public static partial int au_play_queue_order_position(nint queue);
+    [LibraryImport(Name)] public static partial int au_play_queue_move(nint queue, long id, int position);
+    [LibraryImport(Name)] public static partial int au_play_queue_keep_order(nint queue);
+    [LibraryImport(Name)] public static partial int au_play_queue_set_order(nint queue, long* ids, int count);
+    [LibraryImport(Name)] public static partial int au_play_queue_history_count(nint queue);
+    [LibraryImport(Name)] public static partial AuPlaylistEntry* au_play_queue_history_at(nint queue, int index);
+    [LibraryImport(Name)] public static partial int au_play_queue_clear_history(nint queue);
+
+    //+-----------------------------------------------------+
+    //| ffaudio_decoder.h                                   |
+    //+-----------------------------------------------------+
+
+    [LibraryImport(Name)] public static partial nint au_decode_options_create();
+    [LibraryImport(Name)] public static partial void au_decode_options_free(nint options);
+    [LibraryImport(Name)] public static partial int au_decode_options_set_format(nint options, int channels, int sample_rate);
+    [LibraryImport(Name)] public static partial int au_decode_options_set_range(nint options, double start_seconds, double length_seconds);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_decode_options_set_filters(nint options, string? filters);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial int au_decode_options_set_http_headers(nint options, string? headers);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial nint au_decoder_open(string path, nint options, int* out_error);
+    [LibraryImport(Name)] public static partial int au_decoder_read(nint decoder, float* @out, int frames);
+    [LibraryImport(Name)] public static partial int au_decoder_seek(nint decoder, double seconds);
+    [LibraryImport(Name)] public static partial int au_decoder_channels(nint decoder);
+    [LibraryImport(Name)] public static partial int au_decoder_sample_rate(nint decoder);
+    [LibraryImport(Name)] public static partial double au_decoder_duration(nint decoder);
+    [LibraryImport(Name)] public static partial double au_decoder_position(nint decoder);
+    [LibraryImport(Name)] public static partial AuMediaInfo* au_decoder_info(nint decoder);
+    [LibraryImport(Name)] public static partial void au_decoder_interrupt(nint decoder);
+    [LibraryImport(Name)] public static partial void au_decoder_close(nint decoder);
+    [LibraryImport(Name, StringMarshalling = StringMarshalling.Utf8)] public static partial AuWaveform* au_waveform_analyze(string path, nint options, int points, void* progress, void* user, int* out_error);
+    [LibraryImport(Name)] public static partial void au_waveform_release(AuWaveform* waveform);
 }

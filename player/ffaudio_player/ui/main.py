@@ -96,9 +96,7 @@ class QueueTable(DataTable):
 
     def action_queue_next(self) -> None:
         if (it := self.screen.selected_item()):
-            eng = self.app.engine
-            eng.remove([it])
-            eng.add_next([it])
+            self.app.engine.play_next(it)   # a copy in up next (a pick already there moves to its front)
 
 
 class MainScreen(Screen):
@@ -199,6 +197,8 @@ class MainScreen(Screen):
             state = Text("‖" if st.paused else "►", Style(color=self.app.theme_variables.get("accent"), bold=True))
         elif it.error:
             state = Text("✗", Style(color="#ff5f5f", bold=True))
+        elif eng.in_up_next(it):
+            state = Text("»", Style(color=self.app.theme_variables.get("accent")))   # up next: plays before the rest
         style = Style(bold=True, color=self.app.theme_variables.get("accent")) if playing else (
             Style(color="#ff8787") if it.error else Style())
         return (state, Text(str(n), Style(dim=True)), Text(it.display_title, style), Text(it.display_artist, style),
@@ -253,8 +253,9 @@ class MainScreen(Screen):
         eng = self.app.engine
         n, total = len(eng.items), eng.total_duration()
         shown = f" · {len(self.row_items)} shown" if self.filter_text else ""
+        up = f" · {eng.up_next_count} up next" if eng.up_next_count else ""
         self.query_one("#queue-pane").border_title = (f"Queue · {n} track{'s' if n != 1 else ''}"
-                                                      f"{' · ' + fmt_time(total) if total else ''}{shown}")
+                                                      f"{' · ' + fmt_time(total) if total else ''}{up}{shown}")
         self._queue_subtitle()
 
     def _queue_subtitle(self) -> None:

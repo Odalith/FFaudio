@@ -37,9 +37,15 @@ or `FFAUDIO_LIBRARY`. `--fresh` starts with an empty queue, and `--settings FILE
 - **Queue:** files, folders, M3U/M3U8/PLS playlists, cue sheets, audio files with an embedded cue sheet or chapters
   (audiobooks), and HTTP(S) streams. A cue sheet's tracks join gaplessly, to the sample. You can reorder the queue,
   remove tracks, sort it, and save it as a playlist.
-  - **Shuffle** keeps the order you made as the queue's truth and shows a shuffled copy, the playing track first.
-    Playback always goes down the queue as shown. Turning shuffle off shows your order again, with the current
-    track playing on in its place.
+  - The queue is ffaudio's play queue (`AuPlayQueue`, since 4.2). **Play next** (`i`, on a file or a queue row)
+    puts tracks into *up next*, at the top of the queue pane and marked », which plays before the rest of the queue
+    and is never shuffled; a queue row gets a copy there and keeps its place in the queue. Up next is saved with
+    the session.
+  - **Shuffle** keeps the order you made and shows a shuffled copy, the playing track first. Playback always goes
+    down the queue as shown; tracks added while shuffled go to random places among those still to come. Turning
+    shuffle off shows your order again and continues from the current track. Sorting turns shuffle off.
+  - **Previous** (`p`) goes back through what played (from the start of a track: within its first 3 seconds); with
+    nothing played before, to the track before it in the queue.
   - **Repeat** the queue or the track (`r`); ffaudio loops a repeated track gaplessly.
   - **Find** (`f` or `ctrl+f`) jumps to matching tracks without hiding the others; the **filter** (`/`) shows only
     the matches.

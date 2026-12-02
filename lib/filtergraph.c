@@ -253,6 +253,36 @@ end:
     return ret;
 }
 
+int build_decode_graph(FilterChain *out, const char *src_args, const char *filters, const bool use_soxr,
+                       const int out_rate, const AVChannelLayout *out_layout) {
+    char args[512], layout[128];
+    AVFilterContext *src = NULL, *convert = NULL, *format = NULL, *sink = NULL;
+    memset(out, 0, sizeof(*out));
+    int ret = describe_layout(out_layout, layout, sizeof(layout));
+    if (ret < 0) return ret;
+    if (!(out->graph = avfilter_graph_alloc())) return AVERROR(ENOMEM);
+    out->graph->nb_threads = 1;
+    if ((ret = avfilter_graph_create_filter(&src, avfilter_get_by_name("abuffer"), "ffaudio_abuffer",
+                                            src_args, NULL, out->graph)) < 0) goto end;
+    // As the player's convert graph with AU_DOWNMIX_FULL_LEVEL (rematrix_maxval: see build_convert_graph())
+    ret = snprintf(args, sizeof(args), "%sout_sample_rate=%d:out_chlayout=%s:out_sample_fmt=flt:rematrix_maxval=1000",
+                   use_soxr ? "resampler=soxr:precision=28:" : "", out_rate, layout);
+    if (ret < 0 || ret >= (int)sizeof(args)) { ret = AVERROR(EINVAL); goto end; }
+    if ((ret = avfilter_graph_create_filter(&convert, avfilter_get_by_name("aresample"), "ffaudio_convert",
+                                            args, NULL, out->graph)) < 0) goto end;
+    if ((ret = create_output_end(out->graph, &format, &sink, out_rate, layout)) < 0) goto end;
+    if ((ret = avfilter_link(src, 0, convert, 0)) < 0) goto end;
+    if (filters && filters[0]) ret = link_filters(out->graph, filters, convert, format);
+    else ret = avfilter_link(convert, 0, format, 0);
+    if (ret < 0) goto end;
+    if ((ret = avfilter_graph_config(out->graph, NULL)) < 0) goto end;
+    out->src = src;
+    out->sink = sink;
+end:
+    if (ret < 0) free_filter_chain(out);
+    return ret;
+}
+
 int validate_upmix_filters(const char *filters) {
     if (!filters || !filters[0]) return AVERROR(EINVAL);
     FilterChain c = {0};

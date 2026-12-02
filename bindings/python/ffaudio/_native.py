@@ -18,7 +18,7 @@ import ctypes
 import os
 import sys
 from ctypes import (CFUNCTYPE, POINTER, Structure, Union, c_bool, c_char, c_char_p, c_double, c_float, c_int,
-                    c_int32, c_int64, c_size_t, c_uint8, c_void_p)
+                    c_int32, c_int64, c_size_t, c_uint64, c_uint8, c_void_p)
 
 ABI_MAJOR = 4   # the major version these declarations are for (the soname: libffaudio.so.4)
 
@@ -36,6 +36,9 @@ def _candidates():
     names = (["libffaudio.dll", "libffaudio-4.dll", "ffaudio.dll"] if sys.platform == "win32" else
              ["libffaudio.4.dylib", "libffaudio.dylib"] if sys.platform == "darwin" else
              ["libffaudio.so.4", "libffaudio.so"])
+    # A wheel from PyPI (since 4.2): the libraries in ffaudio/_libs
+    for n in names:
+        yield os.path.join(here, "_libs", n)
     # A release archive: <root>/python/ffaudio, the library in <root>/lib (or <root>/bin on Windows)
     for rel in ("../../bin", "../../lib", "../../lib64", ".."):
         for n in names:
@@ -62,7 +65,10 @@ def _load():
                 except OSError:
                     pass
             errors.append(f"{path}: {e}")
-    raise ImportError("libffaudio (version 4) not found; set FFAUDIO_LIBRARY to its path\n  " + "\n  ".join(errors))
+    hint = ("\n(on Linux, ffaudio needs the system's SDL2: libsdl2-2.0-0 on Debian/Ubuntu, sdl2 on Arch/Fedora)"
+            if sys.platform.startswith("linux") else "")
+    raise ImportError("libffaudio (version 4) not found; set FFAUDIO_LIBRARY to its path\n  " + "\n  ".join(errors)
+                      + hint)
 
 
 lib = _load()
@@ -250,7 +256,12 @@ class AuLevels(Structure):
 
 
 class AuPlaylistEntry(Structure):
-    _fields_ = [("path", c_char_p), ("title", c_char_p), ("duration", c_double)]
+    _fields_ = [("path", c_char_p), ("title", c_char_p), ("duration", c_double), ("id", c_int64),
+                ("start_seconds", c_double), ("length_seconds", c_double), ("replaygain", AuReplayGain),
+                ("user_key", c_char_p)]
+
+
+AuPlaylistCompareFn = CFUNCTYPE(c_int, POINTER(AuPlaylistEntry), POINTER(AuPlaylistEntry), c_void_p)
 
 
 class AuPlaylistFile(Structure):
@@ -268,11 +279,28 @@ class AuCueSheet(Structure):
                 ("performer", c_char_p), ("genre", c_char_p), ("date", c_char_p)]
 
 
+class AuLyricsLine(Structure):
+    _fields_ = [("time", c_double), ("text", c_char_p)]
+
+
+class AuLyrics(Structure):
+    _fields_ = [("synced", c_bool), ("count", c_int), ("lines", POINTER(POINTER(AuLyricsLine))), ("text", c_char_p),
+                ("language", c_char_p), ("source", c_int)]
+
+
+AuWaveformProgressFn = CFUNCTYPE(c_bool, c_double, c_void_p)
+
+
+class AuWaveform(Structure):
+    _fields_ = [("count", c_int), ("seconds_per_point", c_double), ("duration", c_double), ("min", POINTER(c_float)),
+                ("max", POINTER(c_float)), ("rms", POINTER(c_float))]
+
+
 # Every struct, for the layout test
 STRUCTS = [AuEvent, AuFade, AuCrossfade, AuReplayGain, AuReplayGainSettings, AuNetworkSettings, AuTag, AuMediaInfo,
            AuPicture, AuStatus, AuEqualizer, AuPeqBand, AuParametricEq, AuStereo, AuLimiter, AuCompressor, AuDeclick,
            AuDeclip, AuCrossfeed, AuLoudness, AuLoudnessOptions, AuGainScanSettings, AuLevels, AuPlaylistEntry,
-           AuPlaylistFile, AuCueTrack, AuCueSheet]
+           AuPlaylistFile, AuCueTrack, AuCueSheet, AuWaveform, AuLyricsLine, AuLyrics]
 
 
 #+-----------------------------------------------------+
@@ -387,6 +415,10 @@ _FUNCTIONS = {
     "au_gain_scan_cancel": (None, []),
     "au_gain_scan_pending": (c_int, []),
     "au_gain_scan_stop": (c_int, []),
+    "au_lyrics_read": (_p(AuLyrics), [c_char_p, _p(c_int)]),
+    "au_lyrics_parse": (_p(AuLyrics), [c_char_p, c_size_t, _p(c_int)]),
+    "au_lyrics_line_at": (c_int, [_p(AuLyrics), c_double]),
+    "au_lyrics_release": (None, [_p(AuLyrics)]),
     # ffaudio_meters.h
     "au_get_levels": (c_int, [c_double, _p(AuLevels)]),
     "au_spectrum_create": (_opaque, [c_int]),
@@ -400,10 +432,91 @@ _FUNCTIONS = {
     "au_cue_read": (_p(AuCueSheet), [c_char_p, _p(c_int)]),
     "au_cue_parse": (_p(AuCueSheet), [c_char_p, c_size_t, c_char_p, _p(c_int)]),
     "au_cue_release": (None, [_p(AuCueSheet)]),
+    "au_playlist_create": (_opaque, []),
+    "au_playlist_copy": (_opaque, [_opaque]),
+    "au_playlist_free": (None, [_opaque]),
+    "au_playlist_add": (c_int64, [_opaque, c_int, c_char_p]),
+    "au_playlist_add_from": (c_int64, [_opaque, c_int, _opaque, c_int64]),
+    "au_playlist_add_list": (c_int, [_opaque, c_int, _opaque]),
+    "au_playlist_add_file": (c_int, [_opaque, c_int, _p(AuPlaylistFile)]),
+    "au_playlist_add_cue": (c_int, [_opaque, c_int, _p(AuCueSheet)]),
+    "au_playlist_remove": (c_int, [_opaque, c_int64]),
+    "au_playlist_clear": (c_int, [_opaque]),
+    "au_playlist_move": (c_int, [_opaque, c_int64, c_int]),
+    "au_playlist_set_order": (c_int, [_opaque, _p(c_int64), c_int]),
+    "au_playlist_set_title": (c_int, [_opaque, c_int64, c_char_p]),
+    "au_playlist_set_duration": (c_int, [_opaque, c_int64, c_double]),
+    "au_playlist_set_range": (c_int, [_opaque, c_int64, c_double, c_double]),
+    "au_playlist_set_replaygain": (c_int, [_opaque, c_int64, _p(AuReplayGain)]),
+    "au_playlist_set_user_key": (c_int, [_opaque, c_int64, c_char_p]),
+    "au_playlist_count": (c_int, [_opaque]),
+    "au_playlist_at": (_p(AuPlaylistEntry), [_opaque, c_int]),
+    "au_playlist_find": (_p(AuPlaylistEntry), [_opaque, c_int64]),
+    "au_playlist_index_of": (c_int, [_opaque, c_int64]),
+    "au_playlist_sort": (c_int, [_opaque, c_int, c_bool]),
+    "au_playlist_sort_with": (c_int, [_opaque, AuPlaylistCompareFn, c_void_p]),
+    "au_play_queue_create": (_opaque, []),
+    "au_play_queue_free": (None, [_opaque]),
+    "au_play_queue_set_playlist": (c_int, [_opaque, _opaque, c_int64]),
+    "au_play_queue_playlist": (_opaque, [_opaque]),
+    "au_play_queue_up_next": (_opaque, [_opaque]),
+    "au_play_queue_set_shuffle": (c_int, [_opaque, c_bool]),
+    "au_play_queue_shuffled": (c_bool, [_opaque]),
+    "au_play_queue_set_repeat": (c_int, [_opaque, c_int]),
+    "au_play_queue_set_history_size": (c_int, [_opaque, c_int]),
+    "au_play_queue_set_clear_on_new_playlist": (c_int, [_opaque, c_bool]),
+    "au_play_queue_set_shuffle_seed": (c_int, [_opaque, c_uint64]),
+    "au_play_queue_current": (_p(AuPlaylistEntry), [_opaque]),
+    "au_play_queue_peek_next": (_p(AuPlaylistEntry), [_opaque]),
+    "au_play_queue_set_current": (c_int, [_opaque, c_int64]),
+    "au_play_queue_next": (_p(AuPlaylistEntry), [_opaque]),
+    "au_play_queue_previous": (_p(AuPlaylistEntry), [_opaque]),
+    "au_play_queue_order_count": (c_int, [_opaque]),
+    "au_play_queue_order_at": (_p(AuPlaylistEntry), [_opaque, c_int]),
+    "au_play_queue_order_position": (c_int, [_opaque]),
+    "au_play_queue_move": (c_int, [_opaque, c_int64, c_int]),
+    "au_play_queue_keep_order": (c_int, [_opaque]),
+    "au_play_queue_set_order": (c_int, [_opaque, _p(c_int64), c_int]),
+    "au_play_queue_history_count": (c_int, [_opaque]),
+    "au_play_queue_history_at": (_p(AuPlaylistEntry), [_opaque, c_int]),
+    "au_play_queue_clear_history": (c_int, [_opaque]),
+    # ffaudio_decoder.h
+    "au_decode_options_create": (_opaque, []),
+    "au_decode_options_free": (None, [_opaque]),
+    "au_decode_options_set_format": (c_int, [_opaque, c_int, c_int]),
+    "au_decode_options_set_range": (c_int, [_opaque, c_double, c_double]),
+    "au_decode_options_set_filters": (c_int, [_opaque, c_char_p]),
+    "au_decode_options_set_http_headers": (c_int, [_opaque, c_char_p]),
+    "au_decoder_open": (_opaque, [c_char_p, _opaque, _p(c_int)]),
+    "au_decoder_read": (c_int, [_opaque, _p(c_float), c_int]),
+    "au_decoder_seek": (c_int, [_opaque, c_double]),
+    "au_decoder_channels": (c_int, [_opaque]),
+    "au_decoder_sample_rate": (c_int, [_opaque]),
+    "au_decoder_duration": (c_double, [_opaque]),
+    "au_decoder_position": (c_double, [_opaque]),
+    "au_decoder_info": (_p(AuMediaInfo), [_opaque]),
+    "au_decoder_interrupt": (None, [_opaque]),
+    "au_decoder_close": (None, [_opaque]),
+    "au_waveform_analyze": (_p(AuWaveform), [c_char_p, _opaque, c_int, AuWaveformProgressFn, c_void_p, _p(c_int)]),
+    "au_waveform_release": (None, [_p(AuWaveform)]),
 }
 
+def _missing(name):
+    def call(*args, **kwargs):
+        raise NotImplementedError(f"{name} is not in libffaudio {lib.au_get_version().decode()}: it needs a newer 4.x")
+    return call
+
+
+# Minor versions only add functions: bindings newer than the library still load, and a function the library does not
+# have (yet) raises NotImplementedError when called, as it would fail to resolve in C# (MISSING lists them)
+MISSING = []
 for _name, (_res, _args) in _FUNCTIONS.items():
-    _f = getattr(lib, _name)
+    try:
+        _f = getattr(lib, _name)
+    except AttributeError:
+        MISSING.append(_name)
+        setattr(lib, _name, _missing(_name))
+        continue
     _f.restype = _res
     _f.argtypes = _args
 

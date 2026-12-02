@@ -9,16 +9,34 @@ if(NOT FIXTURE_DIR OR NOT FIXTURES_URL OR NOT FIXTURES_SHA256)
     message(FATAL_ERROR "fetch_fixtures: FIXTURE_DIR, FIXTURES_URL and FIXTURES_SHA256 must all be set")
 endif()
 
+# Three tries: GitHub's release downloads fail now and then (both Windows CI legs once got an HTTP error at the same
+# moment). The hash is checked after the download: with EXPECTED_HASH, a failed download stops file(DOWNLOAD) itself
+# ("cannot compute hash on failed download") before its status can be read or the download tried again.
 set(archive "${FIXTURE_DIR}/.fixtures-download.tar.xz")
-file(DOWNLOAD "${FIXTURES_URL}" "${archive}"
-     EXPECTED_HASH "SHA256=${FIXTURES_SHA256}"
-     STATUS status
-     TIMEOUT 300
-     TLS_VERIFY ON)
-list(GET status 0 status_code)
-if(NOT status_code EQUAL 0)
-    list(GET status 1 status_message)
-    message(FATAL_ERROR "fetch_fixtures: download failed (${status_message}): ${FIXTURES_URL}")
+file(MAKE_DIRECTORY "${FIXTURE_DIR}")
+set(ok FALSE)
+foreach(attempt 1 2 3)
+    file(REMOVE "${archive}")
+    file(DOWNLOAD "${FIXTURES_URL}" "${archive}" STATUS status TIMEOUT 300 TLS_VERIFY ON)
+    list(GET status 0 status_code)
+    if(status_code EQUAL 0)
+        file(SHA256 "${archive}" got)
+        if(got STREQUAL FIXTURES_SHA256)
+            set(ok TRUE)
+            break()
+        endif()
+        message(WARNING "fetch_fixtures: try ${attempt}: the download has sha256 ${got}, expected ${FIXTURES_SHA256}")
+    else()
+        list(GET status 1 status_message)
+        message(WARNING "fetch_fixtures: try ${attempt}: download failed (${status_code}: ${status_message}): ${FIXTURES_URL}")
+    endif()
+    if(attempt LESS 3)
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 10)
+    endif()
+endforeach()
+if(NOT ok)
+    file(REMOVE "${archive}")
+    message(FATAL_ERROR "fetch_fixtures: no good copy of ${FIXTURES_URL} after 3 tries")
 endif()
 
 file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${FIXTURE_DIR}")

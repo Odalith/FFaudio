@@ -53,6 +53,9 @@ class Layout(unittest.TestCase):
             walk(s, "", 0)
         self.assertEqual(checked, len(c), "layout.c prints something the declarations lack: run make_layout.py")
 
+    def test_every_declared_function_is_in_the_library(self):
+        self.assertEqual(n.MISSING, [], "declared in _native.py but not exported by this libffaudio")
+
     def test_event_has_its_abi_size(self):
         self.assertEqual(ctypes.sizeof(n.AuEvent), 72)
 
@@ -111,6 +114,66 @@ class WithoutPlayer(unittest.TestCase):
         t = sheet.tracks[1]
         self.assertGreater(t.start_seconds, 0)
         self.assertEqual(t.play_options().start_seconds, t.start_seconds)
+
+    def test_playlist_and_queue(self):
+        pl = ffaudio.Playlist()
+        ids = [pl.add(f"/m/{i}.flac", title=f"Track {i}", user_key=f"k{20 - i}") for i in range(10, 0, -1)]
+        self.assertEqual(len(pl), 10)
+        pl.sort(ffaudio.Sort.TITLE)
+        self.assertEqual([e.title for e in pl][:3], ["Track 1", "Track 2", "Track 3"])
+        pl.sort_by(lambda e: e.user_key)
+        self.assertEqual(pl[0].user_key, "k10")
+        self.assertEqual(pl.copy().ids, pl.ids)
+        q = ffaudio.PlayQueue()
+        q.set_shuffle_seed(7)
+        q.set_playlist(pl, pl[0].id)
+        self.assertEqual(q.current.id, pl[0].id)
+        pick = q.up_next.add("/m/pick.flac")
+        self.assertEqual(q.peek_next().id, pick)
+        self.assertEqual(q.next().id, pick)
+        self.assertEqual(q.next().id, pl[1].id)
+        self.assertEqual([e.id for e in q.history], [pick, pl[0].id])
+        self.assertEqual(q.previous().id, pick)
+        q.set_shuffle(True)
+        self.assertTrue(q.shuffled)
+        self.assertEqual(sorted(e.id for e in q.order), sorted(ids))
+        with self.assertRaises(ffaudio.Error):
+            q.set_current(123456789)
+        self.assertEqual(pl[0].play_options().start_seconds, 0.0)
+
+    def test_lyrics(self):
+        l = ffaudio.lyrics_parse("[ti:x]\n[00:02.00]Two\n[00:01.00][00:03.50]Echo <00:01.20>here\n")
+        self.assertTrue(l.synced)
+        self.assertEqual([(x.time, x.text) for x in l.lines], [(1.0, "Echo here"), (2.0, "Two"), (3.5, "Echo here")])
+        self.assertEqual(l.line_at(2.5), 1)
+        self.assertEqual(l.line_at(0.5), -1)
+        self.assertEqual(l.source, ffaudio.LyricsSource.TEXT)
+        plain = ffaudio.lyrics_parse("one\ntwo\n")
+        self.assertFalse(plain.synced)
+        self.assertEqual(plain.text, "one\ntwo")
+
+    @needs_fixtures
+    def test_decoder_and_waveform(self):
+        with ffaudio.Decoder(fx("counter_48k.wav"), ffaudio.DecodeOptions(start_seconds=1, length_seconds=1)) as d:
+            self.assertEqual((d.channels, d.sample_rate), (2, 48000))
+            self.assertAlmostEqual(d.duration, 1.0)
+            first = d.read(4)
+            self.assertEqual(first[0], 48001 / 8388608)
+            self.assertEqual(first[1], -48001 / 8388608)
+            self.assertEqual(sum(len(b) for b in d) // 2, 48000 - 4)
+            d.seek(0.5)
+            self.assertEqual(d.read(1)[0], 72001 / 8388608)
+            self.assertEqual(d.info().codec, "pcm_f32le")
+        with self.assertRaises(ffaudio.Error) as e:
+            ffaudio.Decoder(fx("does_not_exist.flac"))
+        self.assertEqual(e.exception.code, ffaudio.Result.ERR_FILE)
+        w = ffaudio.waveform(fx("sine_1k_half.wav"), 50)
+        self.assertEqual(len(w.max), 50)
+        self.assertAlmostEqual(w.max[10], 0.5, places=3)
+        calls = []
+        with self.assertRaises(ffaudio.Error) as e:
+            ffaudio.waveform(fx("long_6s.flac"), 50, progress=lambda f: calls.append(f) or len(calls) < 2)
+        self.assertEqual(e.exception.code, ffaudio.Result.ERR_CANCELLED)
 
     @needs_fixtures
     def test_loudness(self):

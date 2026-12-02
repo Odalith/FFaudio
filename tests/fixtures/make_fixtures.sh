@@ -165,5 +165,17 @@ for off in $(seq 60 97 "$size"); do
     printf '\x13\x37\xc0\xde\x00\x00\x01\xb3' | dd of=not_audio.bin bs=1 seek="$off" conv=notrunc 2>/dev/null
 done
 
+# Lyrics in tags (au_lyrics_read, since fixtures-v2), copies of the files above: Vorbis comments in FLAC (plain, and
+# LRC text) and Opus, MP4's (c)lyr, and MP3 with an ID3v2.4 USLT frame made by hand (FFmpeg's ID3 writer has none)
+ff -i s44_stereo.flac -c copy -metadata LYRICS=$'Plain one\nPlain two' lyr_plain.flac
+ff -i s44_stereo.flac -c copy -metadata LYRICS=$'[ar:Someone]\n[00:00.50]Half\n[00:00.25]Quarter' lyr_synced.flac
+ff -i chirp_48k.opus -c copy -metadata UNSYNCEDLYRICS='Opus words' lyr_tag.opus
+ff -i s44_stereo.m4a -c copy -metadata lyrics='MP4 words' lyr_tag.m4a
+ff -i s48_stereo.mp3 -c copy -map_metadata -1 -id3v2_version 0 lyr_notag.mp3
+# "ID3" v2.4, tag size 37 (syncsafe); frame USLT, size 27, UTF-8, language "deu", no description
+printf 'ID3\x04\x00\x00\x00\x00\x00\x25USLT\x00\x00\x00\x1b\x00\x00\x03deu\x00First line\nSecond line' > lyr_uslt.mp3
+cat lyr_notag.mp3 >> lyr_uslt.mp3
+rm -f lyr_notag.mp3
+
 touch .stamp
 echo "fixtures written to $out"

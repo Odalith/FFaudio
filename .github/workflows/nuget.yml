@@ -1,7 +1,7 @@
 name: NuGet
 
 # Packs bindings/csharp as Odalith.FFAudioSharp with the native libraries of a release's archives (linux-x64,
-# win-x64, osx-x64, osx-arm64), tests the package from a fresh console app on each of those platforms, and pushes it
+# linux-arm64, win-x64, osx-x64, osx-arm64), tests the package from a fresh console app on each of those platforms, and pushes it
 # to nuget.org when a release is published: publishing the draft that release.yml makes is the go-ahead, as a version
 # on nuget.org can never be replaced. The push uses nuget.org's trusted publishing (no API key is stored): it needs a
 # policy for this repository and workflow on nuget.org, and the repository variable NUGET_USER (the nuget.org
@@ -31,6 +31,8 @@ permissions:
 jobs:
   pack:
     name: Pack
+    # Only version releases (v*): other releases, like the test fixtures' (fixtures-v2), have no package
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     # macOS: otool gives the macOS libraries their install names (scripts/stage-native.sh)
     runs-on: macos-15
     timeout-minutes: 30
@@ -76,7 +78,7 @@ jobs:
         run: |
           mkdir -p archives
           if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir archives \
-               --pattern 'ffaudio-*-linux-x86_64.tar.xz*' --pattern 'ffaudio-*-windows-x86_64.zip*' \
+               --pattern 'ffaudio-*-linux-*.tar.xz*' --pattern 'ffaudio-*-windows-x86_64.zip*' \
                --pattern 'ffaudio-*-macos-*.tar.gz*' 2> download.err; then
             echo "archives of the published release $TAG"
           elif grep 'release not found' download.err > /dev/null; then
@@ -88,8 +90,8 @@ jobs:
                   --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
             [ -n "$run" ] || { echo "::error::no release $TAG, and no successful Release workflow run for it"; exit 1; }
             echo "$TAG is not published (a draft): the archives of its Release workflow run $run"
-            gh run download "$run" --repo "$GITHUB_REPOSITORY" --dir run-artifacts \
-              --name linux-x86_64 --name windows-x86_64 --name macos-x86_64 --name macos-arm64
+            # Every artifact (the platforms differ between versions); the archives are the ffaudio-* files
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --dir run-artifacts
             find run-artifacts -type f -name 'ffaudio-*' -exec mv {} archives/ \;
           else
             cat download.err >&2
@@ -126,6 +128,8 @@ jobs:
         include:
           - rid: linux-x64
             runner: ubuntu-24.04
+          - rid: linux-arm64
+            runner: ubuntu-24.04-arm
           - rid: win-x64
             runner: windows-latest
           - rid: osx-x64

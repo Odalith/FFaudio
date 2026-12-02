@@ -37,8 +37,8 @@
 #include <math.h>
 
 #define FFAUDIO_VERSION_MAJOR 4
-#define FFAUDIO_VERSION_MINOR 1
-#define FFAUDIO_VERSION_PATCH 1
+#define FFAUDIO_VERSION_MINOR 2
+#define FFAUDIO_VERSION_PATCH 0
 
 #ifdef __cplusplus
 extern "C" {
@@ -260,6 +260,8 @@ extern "C" {
     FFAUDIO_API int au_play_options_set_fade_in(AuPlayOptions *options, const AuFade *fade);
 
     // ReplayGain values from your own library database (copied). NULL = the ReplayGain cache, then the file's tags.
+    // Values that are all NaN (AU_REPLAYGAIN_NONE, a cue track or playlist entry without gains) count as NULL since
+    // 4.2; before, they switched the cache and the tags off for the track. Partly known values are used as given.
     FFAUDIO_API int au_play_options_set_replaygain(AuPlayOptions *options, const AuReplayGain *replaygain);
 
     // Network streams only: extra HTTP request headers, one "Name: value" per line, e.g.
@@ -629,6 +631,48 @@ extern "C" {
 
     // Done with it (NULL is fine)
     FFAUDIO_API void au_picture_release(const AuPicture *picture);
+
+    // Where lyrics came from
+    typedef enum AU_LYRICS_SOURCE {
+        AU_LYRICS_LRC_FILE = 0,      // a .lrc file next to the audio file
+        AU_LYRICS_TAG,               // the file's tags
+        AU_LYRICS_TEXT,              // au_lyrics_parse()
+    } AU_LYRICS_SOURCE;
+
+    // One line. Reached through a pointer (AuLyrics.lines), so it may gain fields at the end.
+    typedef struct AuLyricsLine {
+        double time;                 // seconds from the start of the file when it is sung; -1 in lyrics without times
+        const char *text;            // UTF-8; "" for an empty line (a break in synced lyrics, a gap between verses)
+    } AuLyricsLine;
+
+    // Lyrics: one immutable block, valid until au_lyrics_release(). Library-allocated: may gain fields at the end.
+    typedef struct AuLyrics {
+        bool synced;                 // the lines have times (LRC), in time order
+        int count;
+        const AuLyricsLine *const *lines;   // count pointers; plain lyrics are split into their lines (time -1)
+        const char *text;            // all of it, without timestamps, lines separated by "\n"
+        const char *language;        // ISO 639-2 code from the tag ("eng"); "" when unknown
+        int source;                  // AU_LYRICS_SOURCE
+    } AuLyrics;
+
+    // Read a file's lyrics: a .lrc file of the same name next to a local file first (song.flac: song.lrc), else its
+    // tags (ID3 USLT, Vorbis comment LYRICS / UNSYNCEDLYRICS, MP4 (c)lyr, APEv2, Matroska). Tag text with LRC
+    // timestamps is read as synced. LRC: [mm:ss], [mm:ss.xx] and [mm:ss.xxx] times, several per line, [offset:]
+    // (milliseconds, positive = earlier); word times (<mm:ss.xx>) are taken out. Text that is not UTF-8 is read as
+    // Windows-1252. Times count from the start of the file, not of a range in it (a cue track). Works without
+    // au_init() and from any thread; URLs work too (tags only). NULL with *out_error (may be NULL)
+    // AU_ERR_NOTHING_TO_DO when there are none, AU_ERR_FILE when the file can not be opened. Since 4.2.
+    FFAUDIO_API const AuLyrics *au_lyrics_read(const char *path_or_url, int *out_error);
+
+    // The same for lyrics text already in memory (LRC or plain)
+    FFAUDIO_API const AuLyrics *au_lyrics_parse(const char *text, size_t length, int *out_error);
+
+    // The line sung at `seconds`: the last one whose time is at or before it; -1 before the first, and for lyrics
+    // without times
+    FFAUDIO_API int au_lyrics_line_at(const AuLyrics *lyrics, double seconds);
+
+    // Done with it (NULL is fine)
+    FFAUDIO_API void au_lyrics_release(const AuLyrics *lyrics);
 
     //+-----------------------------------------------------+
     //| Status                                              |

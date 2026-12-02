@@ -189,7 +189,16 @@ internal unsafe struct AuLevels
 //| ffaudio_playlist.h                                  |
 //+-----------------------------------------------------+
 
-internal unsafe struct AuPlaylistEntry { public byte* path; public byte* title; public double duration; }
+internal unsafe struct AuPlaylistEntry
+{
+    public byte* path;
+    public byte* title;
+    public double duration;
+    public long id;
+    public double start_seconds, length_seconds;
+    public AuReplayGain replaygain;
+    public byte* user_key;
+}
 internal unsafe struct AuPlaylistFile { public int count; public AuPlaylistEntry** entries; }
 
 internal unsafe struct AuCueTrack
@@ -206,4 +215,29 @@ internal unsafe struct AuCueSheet
     public int count;
     public AuCueTrack** tracks;
     public byte* title, performer, genre, date;
+}
+
+internal unsafe struct AuWaveform
+{
+    public int count;
+    public double seconds_per_point;
+    public double duration;
+    public float* min, max;
+    public float* rms;
+}
+
+internal unsafe struct AuLyricsLine
+{
+    public double time;
+    public byte* text;
+}
+
+internal unsafe struct AuLyrics
+{
+    public byte synced;
+    public int count;
+    public AuLyricsLine** lines;
+    public byte* text;
+    public byte* language;
+    public int source;
 }

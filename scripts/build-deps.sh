@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds the libraries that ship with ffaudio releases, from pinned upstream sources:
 #
-# soxr 0.1.3 (LGPL 2.1+): the high quality resampler, without OpenMP.
+# soxr 0.1.3 (LGPL 2.1+): the high quality resampler, without OpenMP, its locks made real with pthreads
+#   (scripts/soxr/ccrw2.h: without them two resamplers starting at once could crash or give wrong output),
+#   checked from several threads by scripts/soxr/check_soxr.c.
 #
 # FFmpeg: LGPL only (no --enable-gpl / --enable-nonfree), shared libraries, trimmed to what an audio player needs:
 #   - every audio decoder (taken from FFmpeg's own codec list, so new ones are picked up automatically)
@@ -44,6 +46,7 @@ jobs="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 mkdir -p "$prefix" "$work"
 prefix="$(cd "$prefix" && pwd)"
 work="$(cd "$work" && pwd)"
+here="$(cd "$(dirname "$0")" && pwd)"
 cd "$work"
 
 # Linux: every library finds the others next to itself (RUNPATH $ORIGIN), so a release archive works wherever it
@@ -87,11 +90,21 @@ fetch "$soxr_tarball" "$SOXR_SHA256" \
 rm -rf "soxr-$SOXR_VERSION-Source" soxr-build
 # Without the one symlink (a test helper): MSYS2 can not create symlinks by default
 tar xf "$soxr_tarball" --exclude="soxr-$SOXR_VERSION-Source/inst-check-soxr-lsr"
+# Thread safety (see scripts/soxr/ccrw2.h): the lock as a pthread rwlock, and the FFT cache with a statically
+# initialised lock and an empty start instead of an initialisation at first use, which two threads could both do
+cp "$here/soxr/ccrw2.h" "soxr-$SOXR_VERSION-Source/src/ccrw2.h"
+cache="soxr-$SOXR_VERSION-Source/src/fft4g_cache.h"
+sed -e 's/^static int FFT_LEN = -1;$/static int FFT_LEN = 0;/' \
+    -e 's/^static ccrw2_t FFT_CACHE_CCRW;$/static ccrw2_t FFT_CACHE_CCRW = CCRW2_INIT;/' "$cache" > "$cache.new"
+mv "$cache.new" "$cache"
+grep 'FFT_CACHE_CCRW = CCRW2_INIT' "$cache" > /dev/null && grep 'FFT_LEN = 0;' "$cache" > /dev/null ||
+    { echo "error: the soxr thread-safety change did not apply to $cache" >&2; exit 1; }
 # CMAKE_POLICY_VERSION_MINIMUM: soxr asks for CMake 3.1, which CMake 4 no longer accepts
 cmake -S "soxr-$SOXR_VERSION-Source" -B soxr-build -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DBUILD_SHARED_LIBS=ON -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF \
     -DWITH_OPENMP=OFF -DWITH_LSR_BINDINGS=OFF -DWITH_AVFFT=OFF -DWITH_DEV_TRACE=OFF \
+    -DCMAKE_C_FLAGS=-pthread -DCMAKE_SHARED_LINKER_FLAGS=-pthread \
     $( [ $linux = 1 ] && echo "-DCMAKE_INSTALL_RPATH=\$ORIGIN" ) \
     $( [ $macos = 1 ] && echo "-DCMAKE_INSTALL_NAME_DIR=@rpath -DCMAKE_INSTALL_RPATH=@loader_path" ) \
     ${CMAKE_GENERATOR:+-G "$CMAKE_GENERATOR"}
@@ -107,9 +120,25 @@ if [ $macos = 1 ]; then
         codesign -f -s - "$f"
     done
 fi
+# Several resamplers at once, with the plain-C engines that use the shared cache: 20 runs, each a process of its own
+rpath=""
+[ $macos = 1 ] || [ $linux = 1 ] && rpath="-Wl,-rpath,$prefix/lib"
+cc -O2 "$here/soxr/check_soxr.c" -I"$prefix/include" -L"$prefix/lib" -lsoxr -lm -pthread -o check_soxr $rpath
+for i in $(seq 0 20); do
+    if [ "$i" = 0 ]; then
+        PATH="$prefix/bin:$prefix/lib:$PATH" SOXR_USE_SIMD=0 ./check_soxr reference check_soxr.ref
+    else
+        PATH="$prefix/bin:$prefix/lib:$PATH" SOXR_USE_SIMD=0 ./check_soxr check_soxr.ref ||
+            { echo "error: soxr is not safe to use from several threads (run $i)" >&2; exit 1; }
+    fi
+done
+echo "soxr: 20 runs of 8 resamplers at once, each as when alone"
 mkdir -p "$prefix/share/licenses/soxr"
 cp "soxr-$SOXR_VERSION-Source/LICENCE" "soxr-$SOXR_VERSION-Source/COPYING.LGPL" "$prefix/share/licenses/soxr/"
-echo "soxr $SOXR_VERSION ($soxr_tarball, sha256 $SOXR_SHA256), built without OpenMP" > "$prefix/share/licenses/soxr/BUILD.txt"
+cp "$here/soxr/ccrw2.h" "$prefix/share/licenses/soxr/ccrw2.h"
+echo "soxr $SOXR_VERSION ($soxr_tarball, sha256 $SOXR_SHA256), built without OpenMP; src/ccrw2.h replaced by the" \
+     "ccrw2.h next to this file and src/fft4g_cache.h changed to initialise its lock statically (thread safety)" \
+     > "$prefix/share/licenses/soxr/BUILD.txt"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
 #+-----------------------------------------------------+

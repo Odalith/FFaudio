@@ -45,6 +45,8 @@ Application code runs on exactly these threads:
 - `AuGainCacheVisitorFn`: the thread calling `au_gain_cache_foreach()`, on a copy, without the cache mutex.
 - `AuLoudnessProgressFn`: the thread measuring: the application's in `au_loudness_analyze()` / `_measure()`, or a
   gain scan worker.
+- `AuWaveformProgressFn` and `AuPlaylistCompareFn`: the thread calling `au_waveform_analyze()` /
+  `au_playlist_sort_with()`.
 - Without `on_event`, events wait in the poll queue and the application reads them with `au_poll_event()` /
   `au_wait_event()` on any thread.
 
@@ -157,6 +159,8 @@ as part of the hand-off.
 | `shutting_down`, `handle_count`, `request_count` | as named | counters / flags. |
 | `AuMediaInfo` `refs` | any thread | reference count (`media_info_retain()` / `au_media_info_release()`); the block is immutable. |
 | gain scan `stopping`, `workers[i].cancel` | API → scan workers | read while measuring without the lock (the interrupt callback). |
+| `AuDecoder.interrupted` | any thread → the decoding thread | `au_decoder_interrupt()` sets it; FFmpeg's interrupt callback and `au_decoder_read()` read it. Nothing else of a decoder is shared: `AuDecoder`, `AuDecodeOptions`, `AuPlaylist` and `AuPlayQueue` are used by one thread at a time and touch no player state (they need no player). |
+| playlist entry ids | any thread | one process-wide counter (`pl_new_id()`, `__atomic_add_fetch`), so lists on different threads never hand out the same id. |
 
 ## Lock order
 

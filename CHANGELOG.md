@@ -1,5 +1,51 @@
 # Changelog
 
+## 4.2.0 (2026-12-01)
+
+### Added
+- A decoder helper (`ffaudio_decoder.h`): `au_decoder_open()` / `au_decoder_read()` hand a file or URL to the
+  application as interleaved float samples, in the channels and sample rate asked for (`AuDecodeOptions`), without the
+  player: for export, transcoding, feeding another audio engine or analysis. Ranges and seeks are exact to the sample,
+  as in the player; filters run after the conversion; `au_decoder_interrupt()` ends a read that waits for the network,
+  from any thread. Works without `au_init()`.
+- Waveform data: `au_waveform_analyze()` gives the lowest and highest sample and the RMS level of equal slices of a
+  file (all channels together, or the mono mix), for seek bars and overviews; with the decoder's options (a range for
+  a cue track), progress and cancelling.
+- Lyrics: `au_lyrics_read()` reads a `.lrc` file next to a file, or its lyrics tags (ID3 USLT, Vorbis comments, MP4,
+  APEv2, Matroska), synced (LRC times, `[offset:]`, word times taken out) or plain; `au_lyrics_parse()` for text in
+  memory, `au_lyrics_line_at()` for the line sung at a position.
+- Playlists and a play queue (`ffaudio_playlist.h`). `AuPlaylist` is a list of entries (path, title, duration, range,
+  ReplayGain values and a key of the application's own) with ids that copies keep: insert anywhere, move, remove, sort
+  (built-in keys, a comparison function, or an order from the application). `AuPlayQueue` is what plays: the history,
+  the current entry, up next (explicit picks, never shuffled) and a copy of a playlist, in order or shuffled (entries
+  added while shuffled land among those not played yet; turning shuffle off continues from the current entry), with
+  repeat, next and previous. It only keeps the order: the application plays its entries with `au_queue()` and says
+  what started. `AuPlaylistEntry` gained the fields for this (an `AuPlaylistFile`'s entries leave them empty).
+
+- Linux arm64: release archives (`linux-arm64`, glibc 2.39 or newer, SDL2 from the system, as on x86_64), a
+  `linux-arm64` runtime in the NuGet package, and a CI leg, all on GitHub's arm64 runners.
+
+- The Python bindings on PyPI (`pip install ffaudio`): wheels for Windows x64, Linux x64 and arm64 and macOS (Intel
+  and Apple silicon) with the release's libraries inside (`ffaudio/_libs`; Linux uses the system's SDL2), built,
+  installed and tested on each platform and uploaded when a release is published (`.github/workflows/pypi.yml`,
+  PyPI's trusted publishing).
+
+### Fixed
+- The release builds' soxr (made by `scripts/build-deps.sh` without OpenMP) had no working locks around its shared FFT
+  table cache, so two resamplers starting at once (a track queued while another plays, a crossfade, the gain scan)
+  could crash or produce wrong audio. It hit where soxr uses its plain-C engines: on ARM (Linux arm64 and the macOS
+  arm64 archives of 4.1.x) and on x86 CPUs without AVX. soxr is now built with real reader/writer locks
+  (`scripts/soxr/ccrw2.h`) and checked from 8 threads at once during the build (`scripts/soxr/check_soxr.c`).
+- `au_play_options_set_replaygain()` with values that are all NaN (`AU_REPLAYGAIN_NONE`) switched the ReplayGain cache
+  and the file's tags off for that track, as an override without values; the readme's cue sheet example passed a
+  track's gains like that, so cue tracks without `REM REPLAYGAIN_*` lines played without any gain. All-NaN values now
+  count as no override (as `NULL`); partly known values are used as given, as before.
+
+### Development
+- Test fixtures `fixtures-v2` (lyrics tags); a build tree fetches the archive again when the pinned version changes.
+- The pinned test fixtures are downloaded up to three times (both Windows CI legs once got an HTTP error from
+  GitHub at the same moment), with the hash checked afterwards and the HTTP error in the message.
+
 ## 4.1.1 (2026-11-30)
 
 ### Fixed

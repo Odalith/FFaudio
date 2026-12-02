@@ -8,7 +8,33 @@ namespace FFAudioSharp;
 /// <param name="Path">A URL or a local path, ready for <see cref="FFAudio.Play"/>: relative entries are resolved against the playlist's folder.</param>
 /// <param name="Title">From #EXTINF or TitleN; "" when there is none.</param>
 /// <param name="Duration">Seconds from #EXTINF or LengthN; -1 when unknown.</param>
-public sealed record PlaylistEntry(string Path, string Title, double Duration);
+public sealed record PlaylistEntry(string Path, string Title, double Duration)
+{
+    /// <summary>The entry's id in a <see cref="Playlist"/> or <see cref="PlayQueue"/> (0 for a playlist file's entries). Since 4.2.</summary>
+    public long Id { get; init; }
+    /// <summary>The range to play (0, 0 = the whole file).</summary>
+    public double StartSeconds { get; init; }
+    public double LengthSeconds { get; init; }
+    /// <summary>ReplayGain values of the entry, null when it has none.</summary>
+    public ReplayGain? ReplayGain { get; init; }
+    /// <summary>Your own key for the entry; "" when not set.</summary>
+    public string UserKey { get; init; } = "";
+
+    /// <summary>The options that play this entry: its range and ReplayGain values.</summary>
+    public PlayOptions ToPlayOptions() => new() { StartSeconds = StartSeconds, LengthSeconds = LengthSeconds, ReplayGain = ReplayGain };
+
+    internal static unsafe PlaylistEntry? From(AuPlaylistEntry* e)
+    {
+        if (e == null) return null;
+        var rg = FFAudioSharp.ReplayGain.From(e->replaygain);
+        return new PlaylistEntry(Str(e->path), Str(e->title), e->duration)
+        {
+            Id = e->id, StartSeconds = e->start_seconds, LengthSeconds = e->length_seconds,
+            ReplayGain = rg.HasTrackGain || rg.HasAlbumGain || !float.IsNaN(rg.TrackPeak) || !float.IsNaN(rg.AlbumPeak) ? rg : null,
+            UserKey = Str(e->user_key),
+        };
+    }
+}
 
 /// <summary>Reads .m3u, .m3u8 and .pls playlists. Works without <see cref="FFAudio.Init"/>.</summary>
 public static unsafe class PlaylistFile

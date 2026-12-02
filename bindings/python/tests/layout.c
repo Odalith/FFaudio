@@ -10,6 +10,7 @@
 #include "ffaudio_loudness.h"
 #include "ffaudio_meters.h"
 #include "ffaudio_playlist.h"
+#include "ffaudio_decoder.h"
 
 #define S(type) printf("%s %zu\n", #type, sizeof(type))
 #define F(type, field) printf("%s.%s %zu\n", #type, #field, offsetof(type, field))
@@ -226,6 +227,16 @@ int main(void) {
     F(AuPlaylistEntry, path);
     F(AuPlaylistEntry, title);
     F(AuPlaylistEntry, duration);
+    F(AuPlaylistEntry, id);
+    F(AuPlaylistEntry, start_seconds);
+    F(AuPlaylistEntry, length_seconds);
+    F(AuPlaylistEntry, replaygain);
+    F(AuPlaylistEntry, replaygain.track_gain_db);
+    F(AuPlaylistEntry, replaygain.track_peak);
+    F(AuPlaylistEntry, replaygain.album_gain_db);
+    F(AuPlaylistEntry, replaygain.album_peak);
+    F(AuPlaylistEntry, replaygain.from_r128);
+    F(AuPlaylistEntry, user_key);
     S(AuPlaylistFile);
     F(AuPlaylistFile, count);
     F(AuPlaylistFile, entries);
@@ -251,5 +262,22 @@ int main(void) {
     F(AuCueSheet, performer);
     F(AuCueSheet, genre);
     F(AuCueSheet, date);
+    S(AuWaveform);
+    F(AuWaveform, count);
+    F(AuWaveform, seconds_per_point);
+    F(AuWaveform, duration);
+    F(AuWaveform, min);
+    F(AuWaveform, max);
+    F(AuWaveform, rms);
+    S(AuLyricsLine);
+    F(AuLyricsLine, time);
+    F(AuLyricsLine, text);
+    S(AuLyrics);
+    F(AuLyrics, synced);
+    F(AuLyrics, count);
+    F(AuLyrics, lines);
+    F(AuLyrics, text);
+    F(AuLyrics, language);
+    F(AuLyrics, source);
     return 0;
 }

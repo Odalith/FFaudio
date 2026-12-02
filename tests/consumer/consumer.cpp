@@ -4,6 +4,7 @@
 #include <ffaudio_loudness.h>
 #include <ffaudio_meters.h>
 #include <ffaudio_playlist.h>
+#include <ffaudio_decoder.h>
 #include <cmath>
 #include <cstdio>
 

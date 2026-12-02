@@ -112,6 +112,91 @@ public class StandaloneTests
         Assert.Equal(ResultCode.NothingToDo, Assert.Throws<FFAudioException>(() => CueSheet.Read(Fixtures.Path("s44_stereo.flac"))).Code);
     }
 
+    [Fact]
+    public void Playlists_sort_and_the_queue_plays_up_next_first()
+    {
+        using var pl = new Playlist();
+        var ids = new List<long>();
+        for (var i = 10; i >= 1; i--) ids.Add(pl.Add($"/m/{i}.flac", title: $"Track {i}", userKey: $"k{20 - i}"));
+        Assert.Equal(10, pl.Count);
+        pl.Sort(PlaylistSort.Title);
+        Assert.Equal(new[] { "Track 1", "Track 2", "Track 3" }, pl.Entries.Take(3).Select(e => e.Title));
+        pl.SortBy(e => e.UserKey);
+        Assert.Equal("k10", pl[0].UserKey);
+        using (var copy = pl.Copy()) Assert.Equal(pl.Entries.Select(e => e.Id), copy.Entries.Select(e => e.Id));
+
+        using var q = new PlayQueue();
+        q.SetShuffleSeed(7);
+        q.SetPlaylist(pl, pl[0].Id);
+        Assert.Equal(pl[0].Id, q.Current!.Id);
+        var pick = q.UpNext.Add("/m/pick.flac");
+        Assert.Equal(pick, q.PeekNext()!.Id);
+        Assert.Equal(pick, q.Next()!.Id);
+        Assert.Equal(pl[1].Id, q.Next()!.Id);
+        Assert.Equal(new[] { pick, pl[0].Id }, q.History.Select(e => e.Id));
+        Assert.Equal(pick, q.Previous()!.Id);
+        q.Shuffled = true;
+        Assert.True(q.Shuffled);
+        Assert.Equal(ids.OrderBy(x => x), q.Order.Select(e => e.Id).OrderBy(x => x));
+        Assert.Throws<FFAudioException>(() => q.SetCurrent(123456789));
+        Assert.Null(pl[0].ReplayGain);
+    }
+
+    [Fact]
+    public void Lyrics_are_parsed_in_time_order()
+    {
+        var l = Lyrics.Parse("[ar:x]\n[00:02.00]Two\n[00:01.00][00:03.50]Echo <00:01.20>here\n");
+        Assert.True(l.Synced);
+        Assert.Equal(3, l.Lines.Count);
+        Assert.Equal(new LyricsLine(1.0, "Echo here"), l.Lines[0]);
+        Assert.Equal(1, l.LineAt(2.5));
+        Assert.Equal(-1, l.LineAt(0.5));
+        Assert.Equal(LyricsSource.Text, l.Source);
+        var plain = Lyrics.Parse("one\ntwo\n");
+        Assert.False(plain.Synced);
+        Assert.Equal("one\ntwo", plain.Text);
+    }
+
+    [SkippableFact]
+    public void Lyrics_of_a_file_without_any_are_null()
+    {
+        Assert.Null(Lyrics.Read(Fixtures.Path("s44_stereo.flac")));
+    }
+
+    [SkippableFact]
+    public void Decoder_reads_ranges_exactly_and_waveforms_are_made()
+    {
+        using (var d = new Decoder(Fixtures.Path("counter_48k.flac"), new DecodeOptions { StartSeconds = 1, LengthSeconds = 1 }))
+        {
+            Assert.Equal(2, d.Channels);
+            Assert.Equal(48000, d.SampleRate);
+            Assert.Equal(1.0, d.Duration, 6);
+            var buf = new float[2 * 1024];
+            var frames = 0;
+            int n;
+            var first = true;
+            while ((n = d.Read(buf)) > 0)
+            {
+                if (first) { Assert.Equal(48001 / 8388608f, buf[0]); Assert.Equal(-48001 / 8388608f, buf[1]); first = false; }
+                frames += n;
+            }
+            Assert.Equal(48000, frames);
+            d.Seek(0.5);
+            Assert.True(d.Read(buf) > 0);
+            Assert.Equal(72001 / 8388608f, buf[0]);
+            Assert.Equal("flac", d.Info().Codec);
+        }
+        Assert.Equal(ResultCode.File, Assert.Throws<FFAudioException>(() => new Decoder(Fixtures.Path("does_not_exist.flac"))).Code);
+
+        var w = Waveform.Analyze(Fixtures.Path("sine_1k_half.wav"), 50);
+        Assert.Equal(50, w.Max.Length);
+        Assert.Equal(0.5, w.Max[10], 3);
+        Assert.Equal(-0.5, w.Min[10], 3);
+        var calls = 0;
+        Assert.Equal(ResultCode.Cancelled, Assert.Throws<FFAudioException>(() =>
+            Waveform.Analyze(Fixtures.Path("long_6s.flac"), 50, progress: _ => ++calls < 2)).Code);
+    }
+
     [SkippableFact]
     public void Loudness_is_measured_and_albums_merge()
     {

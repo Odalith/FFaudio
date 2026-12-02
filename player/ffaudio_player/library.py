@@ -25,6 +25,11 @@ CHAPTER_EXTENSIONS = {".m4b", ".mka"}
 _uid = itertools.count(1)
 
 
+def new_uid() -> int:
+    """An Item uid nothing else has (for a copy of an Item)."""
+    return next(_uid)
+
+
 @dataclass(eq=False)
 class Item:
     """One entry of the queue: a file or URL, or a range of a file (a cue sheet track, a chapter)."""
