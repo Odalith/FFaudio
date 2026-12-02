@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.2.0 (unreleased)
+## 4.2.0 (2026-12-01)
 
 ### Added
 - A decoder helper (`ffaudio_decoder.h`): `au_decoder_open()` / `au_decoder_read()` hand a file or URL to the
