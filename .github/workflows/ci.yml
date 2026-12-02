@@ -68,6 +68,13 @@ jobs:
             sanitizer: none
             chaos: ON
             experimental: true
+          # Ubuntu's SDL2 (the other legs link the release's static SDL3, built by scripts/build-sdl3.sh)
+          - name: sdl2
+            build_type: RelWithDebInfo
+            sanitizer: none
+            chaos: OFF
+            experimental: false
+            sdl: "2"
           # No SDL at all (FFAUDIO_SDL=OFF, SDL not installed): every suite runs on the application output
           - name: application
             build_type: RelWithDebInfo
@@ -111,11 +118,25 @@ jobs:
           mkdir -p ~/apt-cache/partial
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-cache" \
-            ninja-build ffmpeg flac ${{ matrix.sdl == 'OFF' && ' ' || 'libsdl2-dev' }} \
+            ninja-build ffmpeg flac ${{ matrix.sdl == '2' && 'libsdl2-dev' || ' ' }} \
+            ${{ !matrix.sdl && 'libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-jackd2-dev libsndio-dev libdbus-1-dev' || ' ' }} \
             libavcodec-dev libavformat-dev libavfilter-dev libavutil-dev libswresample-dev
           # apt leaves root-owned files behind; the cache action needs to read them
           sudo rm -f ~/apt-cache/lock
           sudo chown -R "$USER" ~/apt-cache
+
+      # SDL3 as the release archives link it in (static, audio and events only): Ubuntu 24.04 has none
+      - name: Cache SDL3
+        if: ${{ !matrix.sdl }}
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/sdl3
+          key: sdl3-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-sdl3.sh') }}
+
+      - name: Build SDL3
+        if: ${{ !matrix.sdl && steps.sdl3-cache.outputs.cache-hit != 'true' }}
+        run: scripts/build-sdl3.sh ~/sdl3 ~/sdl3-work
 
       # The player's tests need Textual; the bindings' tests only Python, which the runner has
       - name: Textual for the player's tests
@@ -137,7 +158,8 @@ jobs:
           -DFFAUDIO_SANITIZER=${{ matrix.sanitizer }}
           ${{ matrix.name == 'release' && '-DPython3_EXECUTABLE=/home/runner/pyenv/bin/python' || '' }}
           -DFFAUDIO_CHAOS=${{ matrix.chaos }}
-          -DFFAUDIO_SDL=${{ matrix.sdl || 'AUTO' }}
+          -DFFAUDIO_SDL=${{ matrix.sdl || '3' }}
+          ${{ !matrix.sdl && '-DFFAUDIO_SDL_STATIC=ON -DCMAKE_PREFIX_PATH=$HOME/sdl3' || '' }}
           -DFFAUDIO_REQUIRE_TESTS=ON
           -DCMAKE_INSTALL_PREFIX=$PWD/stage
 
@@ -176,7 +198,7 @@ jobs:
         run: scripts/dev/check_symbols.sh build/libffaudio.so
 
       - name: No SDL in the library
-        if: matrix.name == 'application'
+        if: matrix.name == 'application' || matrix.name == 'release'
         run: |
           if readelf -d build/libffaudio.so | grep -i sdl; then echo "::error::libffaudio needs SDL"; exit 1; fi
 
@@ -211,9 +233,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Homebrew's FFmpeg and SDL2, as the Linux legs use Ubuntu's; ffmpeg and flac also make the test fixtures
+      # Homebrew's FFmpeg and SDL3 (shared); ffmpeg and flac also make the test fixtures
       - name: Install dependencies
-        run: brew install ninja pkg-config sdl2 ffmpeg flac
+        run: brew install ninja pkg-config sdl3 ffmpeg flac
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -222,7 +244,7 @@ jobs:
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFFAUDIO_SANITIZER=none
-          -DFFAUDIO_REQUIRE_TESTS=ON
+          -DFFAUDIO_SDL=3 -DFFAUDIO_REQUIRE_TESTS=ON
 
       - name: Build
         run: cmake --build build
@@ -271,7 +293,7 @@ jobs:
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-sdl3
             mingw-w64-ucrt-x86_64-ffmpeg
             mingw-w64-ucrt-x86_64-flac
 
@@ -284,7 +306,7 @@ jobs:
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFFAUDIO_SANITIZER=none
-          -DFFAUDIO_CHAOS=${{ matrix.chaos }} -DFFAUDIO_REQUIRE_TESTS=ON
+          -DFFAUDIO_CHAOS=${{ matrix.chaos }} -DFFAUDIO_SDL=3 -DFFAUDIO_REQUIRE_TESTS=ON
           "-DFFAUDIO_DOTNET=C:/Program Files/dotnet/dotnet.exe"
 
       - name: Build

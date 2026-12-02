@@ -72,8 +72,17 @@ static void msg_free(Msg *m) {
     av_free(m);
 }
 
+// Set on the control thread only: msg_post() runs on any thread (a cache update, a log line) also while the control
+// thread is starting, so it can not read control_thread_id
+#if defined(_MSC_VER)
+static __declspec(thread) bool in_control_thread;
+#else
+static __thread bool in_control_thread;
+#endif
+
 static void msg_post(AudioPlayer *ap, Msg *m) {
     CHAOS("msg_post");
+    if (in_control_thread) ap->control_posted = true;   // a callback's reply: a CMD_SYNC waits for it
     ffa_mutex_lock(ap->msg_mutex);
     m->next = NULL;
     if (ap->msg_tail) ap->msg_tail->next = m;
@@ -1207,9 +1216,20 @@ static void housekeeping(AudioPlayer *ap) {
         ap->audio_device_index = -1;
         reopen_output(ap, true, NULL, -1);
     }
-    // The output should be open in another format (the application output: a render in a new format)
+    // The output should be open in another format (a render in a new format, the default device's new format)
     if (device_news & OUTPUT_REOPEN)
         reopen_output(ap, ap->use_default_device, ap->audio_device_name, ap->audio_device_index);
+    else if ((device_news & OUTPUT_RENAMED) && ap->device_open) {
+        // SDL3 moved the system default to other hardware by itself, in the same format: the new name
+        const Mixer *m = &ap->mixer;
+        ffa_mutex_lock(ap->format_mutex);
+        char *name = av_strdup(ap->device_in_use ? ap->device_in_use : "");
+        ffa_mutex_unlock(ap->format_mutex);
+        ff_log(AU_LOG_INFO, "The system default audio device is now '%s'", name ? name : "?");
+        note_add_owned((AuEvent){ .type = AU_EVENT_DEVICE,
+                                  .data.device = { .ok = true, .sample_rate = m->rate, .channels = m->channels } },
+                       name, NULL);
+    }
     // SDL2 only reports the removal of the open device, so the list is also compared every few seconds
     if (check_devices || ffa_ticks_ms() - ap->devices_checked_at >= DEVICE_POLL_MS)
         check_device_list(ap);
@@ -1307,8 +1327,9 @@ static int control_thread(void *arg) {
     // Recognising itself is what lets callbacks call the API inline: the thread records its own id, and au_init()
     // waits for it (an id read from the creating side could be missing when a callback first runs)
     ap->control_thread_id = ffa_thread_self();
+    in_control_thread = true;
     ffa_sem_post(ap->started_sem);
-    Msg *syncs = NULL;   // CMD_SYNC requests waiting for a round that leaves no message behind
+    Msg *syncs = NULL;   // CMD_SYNC requests waiting for a round in which the callbacks posted nothing
 
     while (!shutdown_msg) {
         ffa_sem_wait_ms(ap->wake_sem, ap->n_tracks || ap->n_dying ? CONTROL_PLAYING_MS : CONTROL_IDLE_MS);
@@ -1317,6 +1338,7 @@ static int control_thread(void *arg) {
         Msg *list = ap->msg_head;
         ap->msg_head = ap->msg_tail = NULL;
         ffa_mutex_unlock(ap->msg_mutex);
+        ap->control_posted = false;
 
         process_mixer_events(ap);
 
@@ -1351,11 +1373,10 @@ static int control_thread(void *arg) {
             destroy_ended_tracks(ap);
         }
         if (syncs) {
-            // Done when nothing was posted meanwhile (by the callbacks above, say); else the next round answers them
-            ffa_mutex_lock(ap->msg_mutex);
-            const bool settled = ap->msg_head == NULL;
-            ffa_mutex_unlock(ap->msg_mutex);
-            if (settled || shutdown_msg) {
+            // Everything posted before a sync came before it in the queue and is handled. Done unless this round's
+            // callbacks posted something (an au_queue() in reply to PREPARE_NEXT): the next round handles that and
+            // answers. Messages from other threads (log lines, say) do not hold a sync back.
+            if (!ap->control_posted || shutdown_msg) {
                 if (shutdown_msg) ffa_store(&ap->shutting_down, 1);
                 while (syncs) {
                     Msg *m = syncs;
@@ -1453,7 +1474,9 @@ static const OutputBackend *chosen_output(void) {
     const bool application = hint_output_application;
     ffa_mutex_unlock(lock);
     if (application) return &output_app;
-#if defined(FFAUDIO_HAVE_SDL2)
+#if defined(FFAUDIO_HAVE_SDL3)
+    return &output_sdl3;
+#elif defined(FFAUDIO_HAVE_SDL2)
     return &output_sdl2;
 #else
     return NULL;

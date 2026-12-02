@@ -427,7 +427,7 @@ typedef enum MsgType {
     CMD_GAIN_CACHE_CHANGED,
     CMD_UPDATE_TRACK_FILTERS,
     CMD_FILTER_COMMAND,
-    CMD_SYNC,                       // answered (msg->done) at the end of a round that leaves no message waiting
+    CMD_SYNC,                       // answered (msg->done) at the end of a round in which the callbacks posted nothing
     CMD_SHUTDOWN,
     MSG_LOG,
     MSG_TRACK_OPENED,
@@ -546,6 +546,7 @@ typedef struct AudioPlayer {
     FfAtomic shutting_down;
     FfMutex *msg_mutex;
     FfSem *wake_sem;                  // posted for every message and by the mixer when it raises an event
+    bool control_posted;                // control thread: it posted a message this round (a callback's reply)
     Msg *msg_head;
     Msg *msg_tail;
     FfAtomic handle_count;
@@ -612,7 +613,7 @@ void ff_request_tap(struct AudioPlayer *ap);
 struct AudioPlayer *ff_player(void);
 // Whether the calling thread is the player's control thread (a callback)
 bool ff_on_control_thread(const struct AudioPlayer *ap);
-// Wait until the control thread has finished a round that leaves no message waiting: every command posted before,
+// Wait until the control thread has finished a round in which its callbacks posted nothing: every command posted before,
 // and what callbacks posted in reply, is applied. `done` is the caller's semaphore. Not on the control thread.
 int ff_control_sync(struct AudioPlayer *ap, FfSem *done);
 void ff_post_track_msg(MsgType type, int32_t handle, double d);

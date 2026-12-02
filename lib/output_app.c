@@ -28,7 +28,7 @@
  * silence and an offline one waits.
  *
  * Offline rendering is deterministic: before each call, and every RENDER_GRID frames, the control thread finishes a
- * round that leaves no message waiting (CMD_SYNC: commands posted before, and what callbacks did in reply, are
+ * round in which its callbacks posted nothing (CMD_SYNC: commands posted before, and what callbacks did in reply, are
  * applied); then every track in a mixer slot has the chunk decoded, or has ended or left (track_offline_ready()).
  * Track workers wake a waiting renderer (output_audio_ready()); the renderer wakes the workers whose audio it took,
  * since their waits for room assume real-time playback (ring_wait_room()).

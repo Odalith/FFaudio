@@ -341,12 +341,14 @@ static void test_failed_init(void) {
     TC_DEVICE_ONLY();
     char driver[64];
     snprintf(driver, sizeof(driver), "%s", getenv("SDL_AUDIODRIVER") ? getenv("SDL_AUDIODRIVER") : "dummy");
-    tc_setenv("SDL_AUDIODRIVER", "no_such_driver");
+    tc_setenv("SDL_AUDIODRIVER", "no_such_driver");   // SDL2
+    tc_setenv("SDL_AUDIO_DRIVER", "no_such_driver");  // SDL3
     CHECK(poll_start() == AU_ERR_SDL);
     AuEvent e;
     CHECK(au_poll_event(&e) && e.type == AU_EVENT_LOG && e.data.log.level == AU_LOG_FATAL && e.data.log.message);
     printf("   failed: %s\n", e.data.log.message ? e.data.log.message : "(none)");
     tc_setenv("SDL_AUDIODRIVER", driver);
+    tc_setenv("SDL_AUDIO_DRIVER", driver);
     REQUIRE(tc_init_player(0) == AU_OK);
     au_shutdown();
 }

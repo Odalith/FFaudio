@@ -1,6 +1,7 @@
 /*
  * Shared helpers for the headless ffaudio test suite.
- * Tests run with SDL_AUDIODRIVER=dummy (set by CTest) so no sound hardware is needed. With
+ * Tests run with SDL_AUDIODRIVER=dummy and SDL_AUDIO_DRIVER=dummy (SDL2's and SDL3's names, set by CTest) so no
+ * sound hardware is needed. With
  * FFAUDIO_TEST_BACKEND=application they run on the application output instead (see "the application output as a
  * test device" below).
  */
@@ -424,13 +425,8 @@ static void tc_setup(int argc, char **argv) {
         REQUIRE(au_set_hint(AU_HINT_OUTPUT, "application") == AU_OK);
         printf("(on the application output)\n");
     }
-    if (!getenv("SDL_AUDIODRIVER")) {
-#ifdef _WIN32
-        _putenv("SDL_AUDIODRIVER=dummy");
-#else
-        setenv("SDL_AUDIODRIVER", "dummy", 0);
-#endif
-    }
+    if (!getenv("SDL_AUDIODRIVER")) tc_setenv("SDL_AUDIODRIVER", "dummy");     // SDL2
+    if (!getenv("SDL_AUDIO_DRIVER")) tc_setenv("SDL_AUDIO_DRIVER", "dummy");   // SDL3
     tc_mutex = ffa_mutex_create();
     tc_cond = ffa_cond_create();
     REQUIRE(tc_mutex && tc_cond);

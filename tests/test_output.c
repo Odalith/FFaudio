@@ -28,14 +28,16 @@ static void start_capture(const char *name) {
 #ifdef _WIN32
     char env[1100];
     _putenv("SDL_AUDIODRIVER=disk");
+    _putenv("SDL_AUDIO_DRIVER=disk");
     snprintf(env, sizeof(env), "SDL_DISKAUDIOFILE=%s", out_path);
     _putenv(env);
     snprintf(env, sizeof(env), "SDL_AUDIO_DISK_OUTPUT_FILE=%s", out_path);
     _putenv(env);
 #else
-    setenv("SDL_AUDIODRIVER", "disk", 1);
+    setenv("SDL_AUDIODRIVER", "disk", 1);               // SDL2
+    setenv("SDL_AUDIO_DRIVER", "disk", 1);              // SDL3
     setenv("SDL_DISKAUDIOFILE", out_path, 1);           // SDL2
-    setenv("SDL_AUDIO_DISK_OUTPUT_FILE", out_path, 1);  // SDL3 (sdl2-compat)
+    setenv("SDL_AUDIO_DISK_OUTPUT_FILE", out_path, 1);  // SDL3 (and sdl2-compat)
 #endif
     tc_reset_events();
     REQUIRE(tc_init_player(0) == 0);

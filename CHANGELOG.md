@@ -13,9 +13,20 @@
   and `bindings/python/examples/export_wav.py`; Python `set_hint()`, `render()`, `render_into()`, `render_offline()`,
   `set_render_latency()`; C# `FFAudio.SetHint()`, `Render()`, `RenderOffline()`, `SetRenderLatency()`.
 - Hints (`au_set_hint()`): options fixed for a player's lifetime, set before `au_init()`, as SDL's are.
+- SDL3 output (`lib/output_sdl3.c`), the default when SDL3 is found (`FFAUDIO_SDL=AUTO|3|2|OFF`). The stream's input is
+  the device's own format, so ffaudio still dithers to integer formats itself. SDL3 moves the system default to new
+  hardware by itself; ffaudio reports the new device (`AU_EVENT_DEVICE`) and opens it again when its format differs, so
+  soxr resamples rather than SDL. `FFAUDIO_SDL_STATIC` links SDL3 in with its symbols hidden (a private SDL; an
+  application that links SDL2 could otherwise capture a shared SDL3's calls on Linux, as SDL3's symbols are versioned
+  and SDL2's are not). A build on a shared SDL3 checks this at `au_init()` and refuses with a message instead of
+  crashing. SDL's audio variables (`SDL_AUDIO_DRIVER`, the disk driver's file, ...) are read from the environment at
+  every `au_init()`, as with SDL2 (SDL3 keeps its own copy of the environment).
 - `FFAUDIO_SDL=OFF` builds ffaudio without SDL: the application output only.
 
 ### Fixed
+- A network stream stopped (or replaced) right after it opened could leave its decoder waiting forever, and
+  `au_shutdown()` then never returned: stopping during the open was undone when the decoder started (found under
+  ThreadSanitizer; there for every version since network streams).
 - A crossfade at a track's end could start one frame later depending on the device's buffer size (a time computed by
   adding chunk lengths was rounded up): it now starts on the nearest frame however the audio is split.
 
@@ -34,6 +45,10 @@
   The test that the application's SDL events stay in SDL's queue moved to `tests/test_sdl_events.c`.
 - The mixer (`lib/mixer.c`) is separate from the audio device: outputs are backends behind a small internal table
   (`lib/output.h`; the SDL2 device is `lib/output_sdl2.c`), which the application output and SDL3 build on.
+- `scripts/build-sdl3.sh` builds the static SDL3 (audio and events only); CI's Linux legs link it (Ubuntu 24.04 has no
+  SDL3), an `sdl2` leg keeps SDL2 tested, macOS and Windows use Homebrew's and MSYS2's SDL3. Tests set SDL3's
+  `SDL_AUDIO_DRIVER` beside SDL2's `SDL_AUDIODRIVER`; `build_all.sh` has an `sdl2` tree, which `run_all.sh` runs on
+  the real SDL2.
 - The test suite runs on the application output with `FFAUDIO_TEST_BACKEND=application` (a test thread renders in
   real time, and writes the disk driver's capture file); a build without SDL always does. `build_all.sh` has an `app`
   tree. `golden_render --application` renders through `au_render_offline()` and must match the disk driver to within

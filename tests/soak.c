@@ -699,7 +699,8 @@ int main(int argc, char **argv) {
     if (scale > 0) {
         char ts[32];
         snprintf(ts, sizeof(ts), "%g", scale);
-        setenv("SDL_AUDIODRIVER", "disk", 1);
+        setenv("SDL_AUDIODRIVER", "disk", 1);           // SDL2
+        setenv("SDL_AUDIO_DRIVER", "disk", 1);          // SDL3
         setenv("SDL_AUDIO_DISK_OUTPUT_FILE", "/dev/null", 1);   // SDL3 (sdl2-compat)
         setenv("SDL_DISKAUDIOFILE", "/dev/null", 1);            // SDL2
         setenv("SDL_AUDIO_DISK_TIMESCALE", ts, 1);

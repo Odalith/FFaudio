@@ -1085,7 +1085,12 @@ static int track_thread(void *arg) {
         fail_track(t);
         goto end;
     }
+    CHAOS("track_thread: opened, queue not started");   // a stop here once left the decoder waiting forever
     packet_queue_start(&t->audio_queue);
+    // A stop during the open aborted the queue, which the start just undid: abort it again, or the decoder waits for
+    // packets that never come (the reader leaves at once) and track_destroy() waits for the decoder. track_stop() sets
+    // abort_request before it aborts the queue, so one of the two always sees the other.
+    if (ffa_load(&t->abort_request)) packet_queue_abort(&t->audio_queue);
     if (t->network) {
         char name[32];
         snprintf(name, sizeof(name), "ffa_read_%d", t->handle);

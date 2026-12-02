@@ -39,7 +39,9 @@ typedef struct OutputOpened {
 enum {
     OUTPUT_DEVICES_CHANGED = 1, // an output device was added or removed: compare the list
     OUTPUT_DEVICE_LOST = 2,     // the open device is gone: open the default instead
-    OUTPUT_REOPEN = 4,          // open the output again: the format it should be in changed (the application output)
+    OUTPUT_REOPEN = 4,          // open the output again: the format it should be in changed (a render in a new format,
+                                // the default device's new format)
+    OUTPUT_RENAMED = 8,         // the system default moved to another device (the backend set device_in_use)
 };
 
 typedef struct OutputBackend {
@@ -73,6 +75,9 @@ typedef struct OutputBackend {
 
 #ifdef FFAUDIO_HAVE_SDL2
 extern const OutputBackend output_sdl2;
+#endif
+#ifdef FFAUDIO_HAVE_SDL3
+extern const OutputBackend output_sdl3;
 #endif
 extern const OutputBackend output_app;
 

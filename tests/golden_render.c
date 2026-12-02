@@ -176,7 +176,8 @@ int main(int argc, char **argv) {
     char capture[1100];
     snprintf(capture, sizeof(capture), "%s.capture", argv[2]);
     remove(capture);
-    set_env("SDL_AUDIODRIVER", "disk");
+    set_env("SDL_AUDIODRIVER", "disk");             // SDL2
+    set_env("SDL_AUDIO_DRIVER", "disk");            // SDL3
     set_env("SDL_DISKAUDIOFILE", capture);          // SDL2
     set_env("SDL_AUDIO_DISK_OUTPUT_FILE", capture); // SDL3 (sdl2-compat)
     for (int i = 0; i < N_ITEMS; i++) snprintf(paths[i], sizeof(paths[i]), "%s/%s", argv[1], playlist[i].file);
